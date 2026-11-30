@@ -103,7 +103,7 @@ def cmd_prepare(args):
         caps, known = type_capabilities(rt["type"], type_index)
     else:
         caps, known = list(DEFAULT_CAPABILITIES), False
-    return _ok(
+    out = _ok(
         path=rel_path,
         is_subject=is_subject,
         subject_exists=exists,
@@ -118,6 +118,55 @@ def cmd_prepare(args):
         default_name=p.name,
         current_frontmatter=fm,
     )
+    if is_subject:
+        out.update(_contexte_redaction(p, caps))
+    return out
+
+
+def _sections_texte(memory_md):
+    """{'## Titre': corps} des sections d'un MEMORY.md, dans l'ordre du fichier."""
+    _, body = _split_fm(memory_md.read_text(encoding="utf-8"))
+    return {t: body[s:e].split("\n", 1)[1].strip("\n") if "\n" in body[s:e] else ""
+            for t, s, e in _sections(body)}
+
+
+def _contexte_redaction(subject, caps):
+    """0.8.0 : tout ce qu'il faut à Claude pour rédiger sans relire les fichiers.
+
+    forge_result (état), edges (capacité links), memoire (check-memory), sections actuelles,
+    Quick actuel de chaque cible de cascade. Une erreur n'empêche pas prepare : elle va dans warnings.
+    """
+    from forge_engine import forge_subject
+    from autolink_engine import extract_typed_edges
+
+    ctx = {"warnings": [], "edges": [], "cascade_quick": []}
+    try:
+        ctx["forge_result"] = forge_subject(subject)
+    except Exception as e:  # noqa: BLE001 — prepare ne doit jamais échouer pour ça
+        ctx["forge_result"] = None
+        ctx["warnings"].append(f"forge_subject : {e}")
+    if "links" in caps:
+        try:
+            ctx["edges"] = (extract_typed_edges(subject) or {}).get("edges", [])
+        except Exception as e:  # noqa: BLE001
+            ctx["warnings"].append(f"autolink : {e}")
+    mem = cmd_check_memory(argparse.Namespace(path=str(subject)))
+    ctx["memoire"] = {k: v for k, v in mem.items() if k not in ("ok", "version")}
+    ctx["sections"] = _sections_texte(subject / "MEMORY.md")
+    for c in (ctx["forge_result"] or {}).get("cascade") or []:
+        chemin = Path(c.get("subject_path") or "")
+        if (chemin / "MEMORY.md").is_file():
+            ctx["cascade_quick"].append({
+                "path": _rel(chemin),
+                "quick": next((v for k, v in _sections_texte(chemin / "MEMORY.md").items() if "Quick" in k), ""),
+            })
+    return ctx
+
+
+def _rel(chemin):
+    project_dir = get_project_dir()
+    chemin = Path(chemin)
+    return str(chemin.relative_to(project_dir)) if chemin.is_relative_to(project_dir) else str(chemin)
 
 
 def cmd_migrate(args):
