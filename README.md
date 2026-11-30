@@ -127,6 +127,7 @@ Deux hooks la font respecter dans les dépôts où `post_bloc: true` figure au `
 - **SessionStart** : charge la règle dans le contexte de Claude au démarrage, après `/clear` et après une compaction. Rien à recopier dans le `CLAUDE.md`.
 - **Stop** : bloque une seule fois la fin de réponse si un fichier modifié pendant la session n'est pas committé, ou si le `MEMORY.md` du sujet concerné n'est pas daté du jour. Claude finit la checklist ou justifie l'exception en une ligne.
 - **Stop, travail hors dépôt** (0.7.4) : bloque aussi une fois si la session a écrit ou committé dans **un autre dépôt git** sans écrire aucun `MEMORY.md` du dépôt courant. Le hook le lit dans le transcript (Write/Edit, `git -C <dépôt> commit|push`, `cd <dépôt> … git commit|push`). Le geste attendu : `/documente` sur le sujet qui porte le **thème** du travail (`grep -rl --include=MEMORY.md '<thème>' .`), pas sur le `MEMORY.md` du dépôt où vit le code. Un `forge documente prepare` seul ne compte pas.
+- **Stop, auteur des fichiers** (0.7.5) : un fichier écrit ou nommé par **une autre session encore active** sur le même dépôt (transcript modifié depuis moins de 24 h), et pas par celle-ci ni par ses sous-agents, ne la bloque plus : son auteur reste bloqué par son propre hook. Le doute bloque toujours : un fichier sans auteur connu (script, routine), d'une session inactive, ou une lecture impossible font bloquer comme avant. Le journal note les fichiers ignorés et leur auteur.
 
 Un dépôt sans `.forge.yaml` n'est jamais concerné : le plugin est installé pour l'utilisateur, donc chargé dans tous ses projets. Pour couper la checklist dans un dépôt : `post_bloc: false`.
 
@@ -233,6 +234,7 @@ La doctrine complète du modèle est dans [`rules/subject-pool.md`](rules/subjec
 
 | Version | Date | Changement principal |
 |---|---|---|
+| 0.7.5 | 2026-11-30 | Hook post-bloc : un fichier d'une autre session active ne bloque plus la session courante (71 % des blocages de CE du 16 au 30/11 étaient des fichiers d'autres sessions) ; le doute bloque toujours ; journal `ignore` / `ignores`. |
 | 0.7.4 | 2026-10-29 | Hook post-bloc : une session qui écrit ou committe dans un autre dépôt git sans écrire aucun MEMORY.md du dépôt courant est bloquée une fois (« documenter le subject du thème »). Lu dans le transcript : Write/Edit, `git -C … commit/push`, `cd … ; git commit`. |
 | 0.7.3 | 2026-10-12 | Performance : la liste des types n'explore plus `node_modules` ni `.git` (`prepare` et `scanner` 4 à 5 fois plus rapides dans un gros dépôt) ; `forge scanner --status` n'écrit plus les index. |
 | 0.7.2 | 2026-10-11 | Correctifs : seuls les vrais titres de journal sont déplacés (plus les titres thématiques datés) ; `commit-atomic` lit les chemins depuis le dossier projet, ne committe que ses chemins et n'ajoute plus de trailer ; `rapports/` committé ; `## Détails` réécrit seulement si la borne l'exige. |

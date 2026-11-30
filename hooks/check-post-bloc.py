@@ -20,6 +20,16 @@ patch-section|write-capture|commit-atomic`, ou Write/Edit d'un MEMORY.md) → it
 manquant (bloque) : documenter le subject du THÈME dans ce dépôt, ou justifier ⏭️. Incident
 CE du 29/10/2026 : code dans eaisy et todos, rien de documenté, le hook ne voyait rien.
 
+Auteur des fichiers (0.7.5) : un fichier non committé ne bloque pas cette session s'il a été écrit
+(Write, Edit, NotebookEdit) ou nommé (commande Bash) par les appels d'outils d'une AUTRE session du
+même dossier projet, vivante (transcript modifié depuis moins de 24 h), et ni par cette session ni par
+ses sous-agents : son auteur reste bloqué par son propre hook. Le doute bloque : auteur inconnu
+(script, routine), auteur inactif, erreur de lecture ou budget de 6 s dépassé → le fichier compte.
+Seules les entrées des appels d'outils valent attribution, jamais leurs résultats (`git status`).
+Limite connue : un chemin écrit relativement à un sous-dossier (`cd services && … > finance/x.py`)
+n'est pas reconnu comme celui de la session ; si une autre session le nomme, il est ignoré. Mesure du
+30/11/2026 : 71 % des blocages de CE étaient des fichiers d'autres sessions.
+
 ACTIVATION PAR DÉPÔT : le hook ne fait rien tant que le `.forge.yaml` à la racine du dépôt ne
 contient pas `post_bloc: true` (ou que SOCLE_POST_BLOC=1). `forge init` l'écrit par défaut (0.6.0) :
 adopter SOCLE dans un dépôt active la checklist. Un plugin installé pour l'utilisateur se charge dans
@@ -38,7 +48,8 @@ Garde-fous :
   - noms de fichiers accentués lus tels quels (git status -z, core.quotepath=false).
 
 Entrée : JSON hook Claude Code sur stdin (session_id, transcript_path, cwd, stop_hook_active).
-Sortie : rien, ou `{"decision": "block", "reason": ...}`.
+Sortie : rien, ou `{"decision": "block", "reason": ...}`. Journal : entrées `block` (avec `ignores`,
+chemin → session auteur) et `ignore` (rien à reprocher, fichiers laissés à leur auteur), une fois par empreinte.
 Journal : <git-dir>/socle/post_bloc_hook.log (SOCLE_POST_BLOC_LOG ou CE_POST_BLOC_LOG pour le déplacer).
 """
 
@@ -124,7 +135,7 @@ def _journal(root, entry):
         pass
 
 
-def _deja_signale(root, session, empreinte):
+def _deja_signale(root, session, empreinte, event="block"):
     try:
         p = _log_path(root)
         if not p.is_file():
@@ -134,7 +145,7 @@ def _deja_signale(root, session, empreinte):
                 e = json.loads(line)
             except ValueError:
                 continue
-            if e.get("event") == "block" and e.get("session_id") == session and e.get("empreinte") == empreinte:
+            if e.get("event") == event and e.get("session_id") == session and e.get("empreinte") == empreinte:
                 return True
     except Exception:
         return False
@@ -479,10 +490,16 @@ def main():
         resultat = evaluer(payload)
     except Exception:
         return
-    if not resultat or resultat.get("decision") is None:
+    if not resultat:
         return
     root = resultat["root"]
     session = payload.get("session_id")
+    if resultat.get("decision") is None:
+        # Rien à reprocher à cette session : trace d'audit des fichiers laissés à leur auteur, une fois.
+        if not _deja_signale(root, session, resultat["empreinte"], event="ignore"):
+            _journal(root, {"event": "ignore", "session_id": session, "empreinte": resultat["empreinte"],
+                            "ignores": resultat["ignores"], "cwd": payload.get("cwd") or ""})
+        return
     if _deja_signale(root, session, resultat["empreinte"]):
         return
     _journal(root, {
@@ -490,6 +507,7 @@ def main():
         "session_id": session,
         "empreinte": resultat["empreinte"],
         "fichiers": resultat["fichiers"],
+        "ignores": resultat.get("ignores") or {},
         "cwd": payload.get("cwd") or "",
     })
     sys.stdout.write(json.dumps({"decision": "block", "reason": resultat["reason"]}, ensure_ascii=True))

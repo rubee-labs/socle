@@ -327,3 +327,24 @@ def test_transcript_illisible_bloque(repo, transcript, autre_session, run_hook, 
         assert run_hook(repo, {"transcript_path": transcript()})["decision"] == "block"
     finally:
         (tmp_path / "s2.jsonl").chmod(0o644)
+
+
+def test_journal_note_les_ignores_une_seule_fois(repo, transcript, autre_session, run_hook, tmp_path):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    autre_session("s2", _outil("Write", file_path=str(repo / ENTITE / "cli.py"), content="x"))
+    t = transcript()
+    assert run_hook(repo, {"transcript_path": t}) is None
+    assert run_hook(repo, {"transcript_path": t}) is None
+    lignes = [json.loads(l) for l in (tmp_path / "post_bloc_hook.log").read_text(encoding="utf-8").splitlines()]
+    assert [l["event"] for l in lignes] == ["ignore"]
+    assert lignes[0]["ignores"] == {f"{ENTITE}/cli.py": "s2"}
+
+
+def test_block_journalise_aussi_les_ignores(repo, transcript, autre_session, run_hook, tmp_path):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    (repo / ENTITE / "autre.py").write_text("y", encoding="utf-8")
+    autre_session("s2", _outil("Write", file_path=str(repo / ENTITE / "cli.py"), content="x"))
+    res = run_hook(repo, {"transcript_path": transcript()})
+    assert res["decision"] == "block" and "1 fichier(s) non committé(s)" in res["reason"]
+    entree = json.loads((tmp_path / "post_bloc_hook.log").read_text(encoding="utf-8").splitlines()[-1])
+    assert entree["event"] == "block" and entree["ignores"] == {f"{ENTITE}/cli.py": "s2"}
