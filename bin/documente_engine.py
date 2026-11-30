@@ -531,6 +531,28 @@ def cmd_write_capture(args):
     if target.exists():
         return _err(f"file already exists: {target}", code="exists")
 
+    target.write_text(_contenu_capture(fm, body), encoding="utf-8")
+    rel = str(target.relative_to(project_dir)) if target.is_relative_to(project_dir) else str(target)
+    if args.kind == "decision":
+        missing = madr_missing(body)
+        warnings = []
+        if missing:
+            warnings.append(
+                "champs MADR absents du corps de la décision : " + ", ".join(missing)
+                + " — une décision documente les options écartées (options_considerees)"
+                " et la preuve qui confirmera son application (confirmation)"
+            )
+        return _ok(written=rel, madr_missing=missing, warnings=warnings)
+    return _ok(written=rel)
+
+
+def _cible_capture(subject, kind, slug):
+    return subject / ("discussions" if kind == "discussion" else "decisions") / (
+        f"{slug}.md" if kind == "discussion" else f"{slug}.yaml")
+
+
+def _contenu_capture(fm, body):
+    """Contenu exact d'une capture : frontmatter composé par Python, puis le corps."""
     fm_lines = ["---"]
     for k, v in fm.items():
         if isinstance(v, dict):
@@ -552,20 +574,7 @@ def cmd_write_capture(args):
     content = "\n".join(fm_lines) + body
     if not content.endswith("\n"):
         content += "\n"
-
-    target.write_text(content, encoding="utf-8")
-    rel = str(target.relative_to(project_dir)) if target.is_relative_to(project_dir) else str(target)
-    if args.kind == "decision":
-        missing = madr_missing(body)
-        warnings = []
-        if missing:
-            warnings.append(
-                "champs MADR absents du corps de la décision : " + ", ".join(missing)
-                + " — une décision documente les options écartées (options_considerees)"
-                " et la preuve qui confirmera son application (confirmation)"
-            )
-        return _ok(written=rel, madr_missing=missing, warnings=warnings)
-    return _ok(written=rel)
+    return content
 
 
 MADR_KEYS = ("options_considerees", "confirmation")
@@ -771,6 +780,207 @@ def cmd_patch_section(args):
     return _ok(action=action, path=str(md), size_kb_after=size_kb, max_kb=max_kb, over=size_kb > max_kb)
 
 
+# ---------------------------------------------------------------------------
+# finalise (0.8.0) — du paquet au commit en un appel, arrêts avant commit dès qu'il faut juger
+# Spec : docs/superpowers/specs/2026-11-30-documente-en-trois-appels-design.md
+# ---------------------------------------------------------------------------
+
+def _ns(**kw):
+    return argparse.Namespace(**kw)
+
+
+def _ecrire_temp(texte):
+    import tempfile
+    fd, chemin = tempfile.mkstemp(prefix="documente-finalise-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(texte)
+    return chemin
+
+
+def _patch_section_si_change(memory_md, titre, corps):
+    """Écrit la section seulement si son texte change ; rend True si écrit."""
+    if _sections_texte(memory_md).get(titre, None) == corps.strip("\n"):
+        return False
+    tmp = _ecrire_temp(corps)
+    try:
+        r = cmd_patch_section(_ns(path=str(memory_md), section=titre, body_file=tmp, expected_hash=None,
+                                  touch_derniere_maj=False, dry_run=False))
+    finally:
+        os.unlink(tmp)
+    if not r.get("ok"):
+        raise RuntimeError(f"patch-section {titre} : {r.get('error')}")
+    return True
+
+
+def cmd_finalise(args):
+    """Applique le paquet rédigé par Claude, puis enchaîne cascade, frontmatter, contrôles et commit.
+
+    Arrêts (statut "arret", rien n'est committé) : conflits (avant toute écriture), borne,
+    quick_lies_manquants. Paquet invalide ou capture divergente : ok false, rien n'est écrit.
+    """
+    from paquet_lib import PaquetInvalide, lire_paquet
+    from forge_engine import forge_subject
+    from autolink_engine import extract_typed_edges
+
+    project_dir = get_project_dir()
+    p = Path(args.path)
+    if not p.is_absolute():
+        p = project_dir / args.path
+    md = p / "MEMORY.md"
+    if not md.is_file():
+        return _err(f"MEMORY.md not found at {md}", code="missing_file")
+    try:
+        paquet = lire_paquet(Path(args.paquet).read_text(encoding="utf-8"))
+    except (OSError, PaquetInvalide) as e:
+        return _err(str(e), code="paquet_invalide")
+
+    rt = resolve_type(p, project_dir)
+    caps, _ = type_capabilities(rt["type"], load_type_index(project_dir))
+    etapes, avert, ecrits = [], [], []
+    avant = md.read_text(encoding="utf-8")
+    fm0 = parse_frontmatter(md) or {}
+
+    def arret(raison, detail):
+        return _ok(statut="arret", arret={"raison": raison, "detail": detail}, etapes=etapes,
+                   avertissements=avert, candidats=[], fichiers=ecrits, sha=None)
+
+    # 1-2. Tout ce qui peut refuser passe avant la première écriture.
+    captures = [("discussion", c) for c in paquet["discussions"]] + [("decision", c) for c in paquet["decisions"]]
+    for kind, c in captures:
+        cible = _cible_capture(p, kind, c["slug"])
+        if cible.exists() and cible.read_text(encoding="utf-8") != _contenu_capture(c["frontmatter"], c["body"]):
+            return _err(f"file already exists: {cible}", code="exists")
+    for r in paquet["rapports"]:
+        cible = p / "rapports" / f"{r['slug']}.md"
+        if cible.exists() and cible.read_text(encoding="utf-8") != r["body"].rstrip("\n") + "\n":
+            return _err(f"file already exists: {cible}", code="exists")
+    for _, c in [x for x in captures if x[0] == "decision"]:
+        params = c["frontmatter"].get("parameters")
+        if isinstance(params, dict) and params and not _cible_capture(p, "decision", c["slug"]).exists():
+            r = cmd_check_coherence(_ns(path=str(p), decision_yaml=json.dumps(params)))
+            if r.get("ok") and r.get("conflicts"):
+                etapes.append(f"▸ C capture  (conflit avec {', '.join(x['old_decision'] for x in r['conflicts'])})")
+                return arret("conflits", r["conflicts"])
+
+    # 3. Captures (une capture identique déjà écrite est sautée : relance après un arrêt).
+    nouvelles = []
+    for kind, c in captures:
+        cible = _cible_capture(p, kind, c["slug"])
+        if cible.exists():
+            continue
+        tmp = _ecrire_temp(c["body"])
+        try:
+            r = cmd_write_capture(_ns(path=str(p), kind=kind, slug=c["slug"], body_file=tmp,
+                                      frontmatter=json.dumps(c["frontmatter"], ensure_ascii=False)))
+        finally:
+            os.unlink(tmp)
+        if not r.get("ok"):
+            return _err(r.get("error"), code=r.get("code", "write_failed"))
+        avert += r.get("warnings") or []
+        ecrits.append(r["written"])
+        nouvelles.append((kind, c))
+    if nouvelles:
+        etapes.append("▸ D write-capture  (" + " + ".join(f"1 {k}" for k, _ in nouvelles) + ")")
+
+    # 4. Sections et rapports.
+    for titre, corps in paquet["sections"].items():
+        _patch_section_si_change(md, titre, corps)
+    for r in paquet["rapports"]:
+        cible = p / "rapports" / f"{r['slug']}.md"
+        if not cible.exists():
+            cible.parent.mkdir(parents=True, exist_ok=True)
+            cible.write_text(r["body"].rstrip("\n") + "\n", encoding="utf-8")
+            ecrits.append(_rel(cible))
+    if paquet["sections"]:
+        etapes.append(f"▸ F quick+détails  ({len(paquet['sections'])} section(s))")
+
+    # 5. Borne : MEMORY.md trop gros ou titres datés, sauf si Claude a déjà fourni le ## Détails.
+    mem = cmd_check_memory(_ns(path=str(p)))
+    if (mem.get("over") or mem.get("journal_headings")) and "## Détails" not in paquet["sections"]:
+        etapes.append(f"▸ F.3 check-memory  ({mem.get('size_kb')}/{mem.get('max_kb')} Ko)")
+        return arret("borne", {k: mem.get(k) for k in ("size_kb", "max_kb", "over", "journal_headings")})
+    if mem.get("over"):
+        avert.append(f"MEMORY.md {mem.get('size_kb')} Ko > {mem.get('max_kb')} Ko après réécriture du ## Détails")
+
+    # 6. Cascade, sur l'état recalculé après les écritures.
+    fr = forge_subject(p)
+    lies = []
+    if "links" in caps:
+        quick_lies = {str((project_dir / k).resolve()) if not Path(k).is_absolute() else str(Path(k).resolve()): v
+                      for k, v in paquet["quick_lies"].items()}
+        cibles = [Path(c["subject_path"]).resolve() for c in fr.get("cascade") or [] if c.get("subject_path")]
+        manquants = [_rel(c) for c in cibles if str(c) not in quick_lies]
+        if manquants:
+            return arret("quick_lies_manquants", manquants)
+        le = fr.get("last_event") or {}
+        ref = f"{le.get('ref') or 'documente'} du subject {p.name}"
+        for c in cibles:
+            cmd_cascade_last_event(_ns(root_path=str(p), linked_path=str(c), event_ref=ref))
+            _patch_section_si_change(c / "MEMORY.md", "## Quick", quick_lies[str(c)])
+            lies.append(_rel(c / "MEMORY.md"))
+        if lies:
+            etapes.append(f"▸ H cascade  ({len(lies)} sujet(s) lié(s))")
+    elif paquet["quick_lies"]:
+        avert.append("blocs quick-lie ignorés : le type n'a pas la capacité links")
+
+    # 7. Frontmatter : composé par Python, puis le bloc frontmatter du paquet, puis derniere_maj.
+    fm = parse_frontmatter(md) or {}
+    patch = {}
+    if fr.get("last_event") and "events" in caps:
+        patch["last_event"] = fr["last_event"]
+    od = [c["slug"] for k, c in captures if k == "discussion" and c["frontmatter"].get("status") == "open"
+          and c["slug"] not in (fm.get("open_discussions") or [])]
+    ad = [c["slug"] for k, c in captures if k == "decision" and c["frontmatter"].get("status") == "active"
+          and c["slug"] not in (fm.get("active_decisions") or [])]
+    if od:
+        patch["open_discussions"] = [f"+{s}" for s in od]
+    if ad:
+        patch["active_decisions"] = [f"+{s}" for s in ad]
+    if fr.get("current_state_was_legacy"):
+        patch["forging_state"] = fr.get("current_state")
+    for pt in (patch, paquet["frontmatter"]):
+        if pt:
+            r = cmd_patch_frontmatter(_ns(path=str(p), patch=json.dumps(pt, ensure_ascii=False), dry_run=False,
+                                          expected_hash=None))
+            if not r.get("ok"):
+                return _err(r.get("error"), code=r.get("code", "patch_failed"))
+    if md.read_text(encoding="utf-8") != avant or nouvelles:
+        cmd_patch_frontmatter(_ns(path=str(p), patch=json.dumps({"derniere_maj": _dt.date.today().isoformat()}),
+                                  dry_run=False, expected_hash=None))
+        etapes.append("▸ G patch-frontmatter  (" + ", ".join(sorted(patch) + ["derniere_maj"]) + ")")
+
+    # 8-9. Signaux non bloquants.
+    if "links" in caps:
+        try:
+            avert += (extract_typed_edges(p) or {}).get("warnings") or []
+        except Exception as e:  # noqa: BLE001
+            avert.append(f"autolink : {e}")
+    candidats = []
+    if any(k == "decision" for k, _ in nouvelles):
+        sc = cmd_scan_impacted(_ns(path=str(p)))
+        candidats = sc.get("candidates") or []
+        etapes.append(f"▸ I scan-impacted  ({len(candidats)} candidat(s) à juger)")
+
+    # 10. Commit atomique de tout ce que finalise a écrit.
+    chemins = [_rel(md)] + ecrits + lies + [x.strip() for x in (args.paths_en_plus or "").split(",") if x.strip()]
+    message = paquet["message"] or f"docs({p.name}): /documente"
+    c = cmd_commit_atomic(_ns(paths=",".join(dict.fromkeys(chemins)), message=message, push=args.push))
+    if not c.get("ok"):
+        if c.get("code") == "git_push_failed":
+            avert.append(f"push en échec, commit local gardé : {c.get('error')}")
+            etapes.append(f"▸ J commit  ({str(c.get('commit_sha'))[:7]}, push en échec)")
+            return _ok(statut="commite", arret=None, etapes=etapes, avertissements=avert, candidats=candidats,
+                       fichiers=chemins, sha=c.get("commit_sha"))
+        return _err(c.get("error"), code=c.get("code", "commit_failed"))
+    if c.get("noop"):
+        return _ok(statut="noop", arret=None, etapes=etapes, avertissements=avert, candidats=candidats,
+                   fichiers=[], sha=None)
+    etapes.append(f"▸ J commit+push  ({len(c.get('paths') or [])} fichier(s), {str(c.get('commit_sha'))[:7]}"
+                  + (", poussé)" if c.get("pushed") else ")"))
+    return _ok(statut="commite", arret=None, etapes=etapes, avertissements=avert, candidats=candidats,
+               fichiers=c.get("paths") or chemins, sha=c.get("commit_sha"))
+
+
 def cmd_convert(args):
     """Convertit (ou crée) le MEMORY.md d'un dossier au format unique (0.7.0).
 
@@ -872,6 +1082,12 @@ def main():
     p_sect.add_argument("--expected-hash", default=None)
     p_sect.add_argument("--dry-run", action="store_true")
 
+    p_fin = sub.add_parser("finalise", help="0.8.0 : applique le paquet de /documente et committe (arrêts avant commit)")
+    p_fin.add_argument("path")
+    p_fin.add_argument("--paquet", required=True, help="fichier paquet (blocs @@@)")
+    p_fin.add_argument("--push", action="store_true")
+    p_fin.add_argument("--paths-en-plus", default="", help="chemins à committer en plus, séparés par des virgules")
+
     p_conv = sub.add_parser("convert", help="Convertit ou crée le MEMORY.md d'un dossier au format unique (0.7.0)")
     p_conv.add_argument("path")
     p_conv.add_argument("--type", required=True, help="type si l'en-tête n'en a pas")
@@ -897,6 +1113,7 @@ def main():
         "check-memory": cmd_check_memory,
         "patch-section": cmd_patch_section,
         "convert": cmd_convert,
+        "finalise": cmd_finalise,
         "migrate": cmd_migrate,
     }
 

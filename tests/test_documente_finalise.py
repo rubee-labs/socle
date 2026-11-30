@@ -118,3 +118,82 @@ def test_paquet_mal_forme_refuse(texte):
     from paquet_lib import PaquetInvalide, lire_paquet
     with pytest.raises(PaquetInvalide):
         lire_paquet(texte)
+
+
+# --- Task 3 : finalise, cas courant --------------------------------------------------------------
+
+AUJ = dt.date.today().isoformat()
+FM_DISC = '{"date": "2026-11-30", "type": "discussion", "produced_by": "human_and_claude", "participants": ["benjamin", "claude"], "status": "%s", "resulting_decision": null}'
+FM_DEC = '{"date": "2026-11-30", "type": "decision", "produced_by": "human", "decided_by": "benjamin", "parameters": {"delai_paiement": "%s"}, "upstream_discussions": ["2026-11-30-x"], "status": "active"}'
+CORPS_DEC = "options_considerees:\n  - {option: \"30j\", retenue: true, raison: \"test\"}\nconfirmation: {preuve: \"test\", echeance: \"2026-12-31\"}"
+
+
+def paquet_simple(statut="open", delai="30j", quick_lie=True, extra=""):
+    p = (f"@@@ discussion 2026-11-30-x\nfrontmatter: {FM_DISC % statut}\nDiscussion de test.\n"
+         f"@@@ decision 2026-11-30-y\nfrontmatter: {FM_DEC % delai}\n{CORPS_DEC}\n"
+         "@@@ section ## Quick\nQuick réécrit par le test.\n")
+    if quick_lie:
+        p += f"@@@ quick-lie {ORDER}\nQuick lié réécrit.\n"
+    return p + extra + "@@@ message\ndocs: x\n"
+
+
+def finalise(projet, sujet, texte, *options):
+    f = projet.parent / "paquet.txt"
+    f.write_text(texte, encoding="utf-8")
+    return run(projet, "finalise", sujet, "--paquet", str(f), "--push", *options)
+
+
+def frontmatter(projet, sujet):
+    from forge_lib import parse_frontmatter
+    return parse_frontmatter(projet / sujet / "MEMORY.md") or {}
+
+
+def git_log(projet):
+    return _git(projet, "log", "--format=%s").splitlines()
+
+
+def test_finalise_ecrit_tout_et_committe(projet):
+    r = finalise(projet, WEIFANG, paquet_simple())
+    assert r["ok"] and r["statut"] == "commite" and r["sha"], r
+    s = projet / WEIFANG
+    assert (s / "discussions/2026-11-30-x.md").is_file() and (s / "decisions/2026-11-30-y.yaml").is_file()
+    fm = frontmatter(projet, WEIFANG)
+    assert "2026-11-30-x" in fm["open_discussions"] and "2026-11-30-y" in fm["active_decisions"]
+    assert fm["forging_state"] == "actif" and str(fm["derniere_maj"]) == AUJ
+    assert "Quick réécrit par le test." in (s / "MEMORY.md").read_text(encoding="utf-8")
+    assert "Quick lié réécrit." in (projet / ORDER / "MEMORY.md").read_text(encoding="utf-8")
+    assert git_log(projet)[0] == "docs: x"
+    assert _git(projet, "status", "--porcelain") == ""
+    assert any(l.startswith("▸ J") for l in r["etapes"])
+
+
+def test_finalise_deux_fois_donne_noop(projet):
+    assert finalise(projet, WEIFANG, paquet_simple())["statut"] == "commite"
+    n = len(git_log(projet))
+    r = finalise(projet, WEIFANG, paquet_simple())
+    assert r["statut"] == "noop" and len(git_log(projet)) == n
+
+
+def test_discussion_close_hors_open_discussions(projet):
+    finalise(projet, WEIFANG, paquet_simple(statut="closed"))
+    assert "2026-11-30-x" not in (frontmatter(projet, WEIFANG).get("open_discussions") or [])
+
+
+def test_sans_capacite_links_quick_lie_ignore_avec_avertissement(projet):
+    ref = projet / "services/achats/types/supplier/REFERENCE.md"
+    ref.write_text("---\ntype: supplier\ncapabilities: [memory, decisions, lifecycle]\n---\n", encoding="utf-8")
+    _git(projet, "commit", "-qam", "supplier sans links")
+    avant = (projet / ORDER / "MEMORY.md").read_text(encoding="utf-8")
+    r = finalise(projet, WEIFANG, paquet_simple())
+    assert r["statut"] == "commite" and any("quick-lie" in a for a in r["avertissements"])
+    assert (projet / ORDER / "MEMORY.md").read_text(encoding="utf-8") == avant
+
+
+def test_push_refuse_garde_le_commit(projet):
+    _git(projet, "remote", "set-url", "origin", str(projet.parent / "absent.git"))
+    r = finalise(projet, WEIFANG, paquet_simple())
+    assert r["statut"] == "commite" and r["sha"] and any("push" in a for a in r["avertissements"])
+
+
+def test_chemin_absolu_accepte(projet):
+    assert finalise(projet, str(projet / WEIFANG), paquet_simple())["statut"] == "commite"
