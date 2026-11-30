@@ -135,7 +135,7 @@ Un dépôt sans `.forge.yaml` n'est jamais concerné : le plugin est installé p
 
 | Skill | Rôle |
 |---|---|
-| `/documente [<dossier>]` | Point d'entrée unique : capture, écriture, re-synthèse bornée, propagation, commit. Sans question. |
+| `/documente [<dossier>]` | Point d'entrée unique : capture, écriture, re-synthèse bornée, propagation, commit. Sans question. Deux appels depuis 0.8.0 : `prepare`, puis un paquet donné à `finalise`. |
 | `/forge-init` | Configure SOCLE dans un dépôt (`.forge.yaml`, `subjects/`, `types/`, checklist). |
 | `/subject-create-type` | Crée un type : grille d'analyse, événements attendus, relations, capacités. |
 | `/subject-create` | Crée un subject à partir d'un type existant. |
@@ -150,7 +150,7 @@ Les skills délèguent toute la mécanique à `forge`, qui répond en JSON (`{"o
 | Commande | Rôle |
 |---|---|
 | `forge init` | Écrit le `.forge.yaml` et crée `subjects/` + `types/` (`--no-post-bloc`, `--force`). |
-| `forge documente <cmd>` | Moteur de `/documente` : `prepare`, `convert`, `write-capture`, `check-memory`, `patch-section`, `patch-frontmatter`, `cascade-last-event`, `scan-impacted`, `commit-atomic`… |
+| `forge documente <cmd>` | Moteur de `/documente` : `prepare`, `finalise` (0.8.0 : applique le paquet rédigé par Claude et committe, s'arrête avant commit sur un conflit, une borne ou un Quick lié manquant), `convert`, `write-capture`, `check-memory`, `patch-section`, `patch-frontmatter`, `cascade-last-event`, `scan-impacted`, `commit-atomic`… |
 | `forge migrate --dry-run` | Liste les `MEMORY.md` encore à l'ancien format et le type que chacun recevrait. N'écrit rien. |
 | `forge engine <dossier>` | Calcule l'état d'un subject (événements, décisions, propagation). |
 | `forge scanner` | Régénère `SUBJECTS-INDEX.md` et `SUBJECT-POOL-METRICS.md`, et lève les alertes : `stagnation`, `decision_echue`, `duplicate_name`, `unknown_type`, `merger_candidate`. `--status` affiche seulement le compteur, sans rien écrire. |
@@ -234,6 +234,7 @@ La doctrine complète du modèle est dans [`rules/subject-pool.md`](rules/subjec
 
 | Version | Date | Changement principal |
 |---|---|---|
+| 0.8.0 | 2026-11-30 | `/documente` en deux appels : `prepare` rend tout ce qu'il faut pour rédiger, `finalise` applique un paquet unique et committe, avec arrêts avant commit dès qu'il faut juger. `SKILL.md` ramené de 30 à 9 Ko (annexes dans `references/`). Mesure du 30/11 : 7 appels par invocation à 209 k tokens de contexte. |
 | 0.7.5 | 2026-11-30 | Hook post-bloc : un fichier d'une autre session active ne bloque plus la session courante (71 % des blocages de CE du 16 au 30/11 étaient des fichiers d'autres sessions) ; le doute bloque toujours ; journal `ignore` / `ignores`. |
 | 0.7.4 | 2026-10-29 | Hook post-bloc : une session qui écrit ou committe dans un autre dépôt git sans écrire aucun MEMORY.md du dépôt courant est bloquée une fois (« documenter le subject du thème »). Lu dans le transcript : Write/Edit, `git -C … commit/push`, `cd … ; git commit`. |
 | 0.7.3 | 2026-10-12 | Performance : la liste des types n'explore plus `node_modules` ni `.git` (`prepare` et `scanner` 4 à 5 fois plus rapides dans un gros dépôt) ; `forge scanner --status` n'écrit plus les index. |
