@@ -197,3 +197,90 @@ def test_push_refuse_garde_le_commit(projet):
 
 def test_chemin_absolu_accepte(projet):
     assert finalise(projet, str(projet / WEIFANG), paquet_simple())["statut"] == "commite"
+
+
+# --- Task 4 : arrêts et relance ------------------------------------------------------------------
+
+def paquet_order(details=False, quick_lie=True):
+    # Pas de réécriture du Quick : order-398 (8,1 Ko) doit rester au-dessus du plafond de 8 Ko.
+    p = f"@@@ discussion 2026-11-30-x\nfrontmatter: {FM_DISC % 'open'}\nDiscussion de test.\n"
+    if details:
+        p += "@@@ section ## Détails\nDétails réduits par la F.3.\n"
+    if quick_lie:
+        p += f"@@@ quick-lie {WEIFANG}\nQuick weifang réécrit.\n"
+    return p + "@@@ message\ndocs: order\n"
+
+
+def test_conflit_arrete_sans_rien_ecrire(projet):
+    s = projet / WEIFANG
+    (s / "decisions").mkdir(exist_ok=True)
+    (s / "decisions/2026-11-01-ancienne.yaml").write_text(
+        "---\ndate: 2026-11-01\ntype: decision\nparameters:\n  delai_paiement: 60j\nstatus: active\n---\nx: 1\n", encoding="utf-8")
+    run(projet, "patch-frontmatter", WEIFANG, "--patch", '{"active_decisions": ["+2026-11-01-ancienne"]}')
+    _git(projet, "add", "-A"); _git(projet, "commit", "-qm", "ancienne décision")
+    n = len(git_log(projet))
+    r = finalise(projet, WEIFANG, paquet_simple(delai="30j"))
+    assert r["statut"] == "arret" and r["arret"]["raison"] == "conflits"
+    assert r["arret"]["detail"][0]["old_decision"] == "2026-11-01-ancienne"
+    assert not (s / "discussions/2026-11-30-x.md").exists() and len(git_log(projet)) == n
+    assert _git(projet, "status", "--porcelain") == ""
+
+
+def test_borne_arrete_avant_commit(projet):
+    n = len(git_log(projet))
+    r = finalise(projet, ORDER, paquet_order())
+    assert r["statut"] == "arret" and r["arret"]["raison"] == "borne" and r["arret"]["detail"]["over"] is True
+    assert (projet / ORDER / "discussions/2026-11-30-x.md").is_file() and len(git_log(projet)) == n
+
+
+def test_borne_ne_rearrete_pas_si_details_fourni(projet):
+    r = finalise(projet, ORDER, paquet_order(details=True))
+    assert r["statut"] == "commite", r
+
+
+def test_details_fourni_encore_trop_gros_committe_avec_avertissement(projet):
+    gros = paquet_order(details=True).replace("Détails réduits par la F.3.", "Ligne de détail conservée.\n" * 400)
+    r = finalise(projet, ORDER, gros)
+    assert r["statut"] == "commite" and any("Ko >" in a for a in r["avertissements"]), r
+
+
+def test_lignes_de_pointeur_datees_n_arretent_pas(projet):
+    f = projet.parent / "decisions-actives.md"
+    f.write_text("\n".join(f"- 2026-11-{i:02d} — objet {i} → decisions/2026-11-{i:02d}-x.yaml" for i in range(1, 11)), encoding="utf-8")
+    run(projet, "patch-section", WEIFANG, "--section", "## Décisions actives", "--body-file", str(f))
+    _git(projet, "commit", "-qam", "pointeurs")
+    assert finalise(projet, WEIFANG, paquet_simple())["statut"] == "commite"
+
+
+def test_quick_lie_manquant_arrete(projet):
+    r = finalise(projet, WEIFANG, paquet_simple(quick_lie=False))
+    assert r["statut"] == "arret" and r["arret"]["raison"] == "quick_lies_manquants"
+    assert r["arret"]["detail"] == [ORDER]
+
+
+def test_relance_paquet_complet_committe_les_captures_deja_ecrites(projet):
+    assert finalise(projet, ORDER, paquet_order())["arret"]["raison"] == "borne"
+    r = finalise(projet, ORDER, paquet_order(details=True))
+    assert r["statut"] == "commite"
+    assert f"{ORDER}/discussions/2026-11-30-x.md" in _git(projet, "show", "--name-only", "--format=", "HEAD")
+    assert _git(projet, "status", "--porcelain") == ""
+
+
+def test_meme_slug_contenu_different_refuse(projet):
+    assert finalise(projet, WEIFANG, paquet_simple())["statut"] == "commite"
+    f = projet / WEIFANG / "discussions/2026-11-30-x.md"
+    avant = f.read_text(encoding="utf-8")
+    r = finalise(projet, WEIFANG, paquet_simple().replace("Discussion de test.", "Autre texte."))
+    assert r["ok"] is False and r["code"] == "exists" and f.read_text(encoding="utf-8") == avant
+
+
+def test_bloc_frontmatter_applique_apres_le_patch_calcule(projet):
+    finalise(projet, WEIFANG, paquet_simple(extra='@@@ frontmatter\n{"active_decisions": ["-2026-11-30-y"]}\n'))
+    assert "2026-11-30-y" not in (frontmatter(projet, WEIFANG).get("active_decisions") or [])
+
+
+def test_paths_en_plus_committes(projet):
+    autre = projet / WEIFANG / "notes.md"
+    autre.write_text("archivage d'une ancienne décision\n", encoding="utf-8")
+    r = finalise(projet, WEIFANG, paquet_simple(), "--paths-en-plus", f"{WEIFANG}/notes.md")
+    assert r["statut"] == "commite" and f"{WEIFANG}/notes.md" in _git(projet, "show", "--name-only", "--format=", "HEAD")

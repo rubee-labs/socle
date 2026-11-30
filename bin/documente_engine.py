@@ -863,10 +863,11 @@ def cmd_finalise(args):
                 return arret("conflits", r["conflicts"])
 
     # 3. Captures (une capture identique déjà écrite est sautée : relance après un arrêt).
-    nouvelles = []
+    nouvelles, deja = [], []   # deja : écrits par un passage précédent (arrêt puis relance), à committer aussi
     for kind, c in captures:
         cible = _cible_capture(p, kind, c["slug"])
         if cible.exists():
+            deja.append(_rel(cible))
             continue
         tmp = _ecrire_temp(c["body"])
         try:
@@ -887,7 +888,9 @@ def cmd_finalise(args):
         _patch_section_si_change(md, titre, corps)
     for r in paquet["rapports"]:
         cible = p / "rapports" / f"{r['slug']}.md"
-        if not cible.exists():
+        if cible.exists():
+            deja.append(_rel(cible))
+        else:
             cible.parent.mkdir(parents=True, exist_ok=True)
             cible.write_text(r["body"].rstrip("\n") + "\n", encoding="utf-8")
             ecrits.append(_rel(cible))
@@ -962,7 +965,7 @@ def cmd_finalise(args):
         etapes.append(f"▸ I scan-impacted  ({len(candidats)} candidat(s) à juger)")
 
     # 10. Commit atomique de tout ce que finalise a écrit.
-    chemins = [_rel(md)] + ecrits + lies + [x.strip() for x in (args.paths_en_plus or "").split(",") if x.strip()]
+    chemins = [_rel(md)] + ecrits + deja + lies + [x.strip() for x in (args.paths_en_plus or "").split(",") if x.strip()]
     message = paquet["message"] or f"docs({p.name}): /documente"
     c = cmd_commit_atomic(_ns(paths=",".join(dict.fromkeys(chemins)), message=message, push=args.push))
     if not c.get("ok"):
