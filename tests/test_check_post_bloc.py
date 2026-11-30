@@ -418,3 +418,12 @@ def test_citation_bien_avant_la_modification_ne_vaut_pas_attribution(repo, trans
     autre_session("s2", vieux)
     t = transcript(start=dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=3))
     assert run_hook(repo, {"transcript_path": t})["decision"] == "block"
+
+
+def test_documente_finalise_leve_le_blocage(repo, autre_depot, transcript_outils, run_hook):
+    # SOCLE 0.8 : /documente se termine par `forge documente finalise`, plus par commit-atomic.
+    t = transcript_outils(
+        _outil("Bash", command=f"git -C {autre_depot} commit -m x"),
+        _outil("Bash", command='forge documente finalise entreprise/config --paquet "$P" --push'),
+    )
+    assert run_hook(repo, {"transcript_path": t}) is None

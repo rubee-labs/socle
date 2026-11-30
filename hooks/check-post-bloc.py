@@ -82,7 +82,7 @@ _CHEMIN = r"""("[^"]+"|'[^']+'|\S+)"""
 RE_GIT_C = re.compile(r"\bgit\s+(?:-c\s+\S+\s+)*-C\s+" + _CHEMIN + r"(?:\s+-c\s+\S+)*\s+(?:commit|push)\b")
 RE_CD = re.compile(r"(?:^|[;&|(]\s*)cd\s+" + _CHEMIN)
 RE_GIT_ECRIT = re.compile(r"\bgit\s+(?:-c\s+\S+\s+)*(?:commit|push)\b")
-RE_DOCUMENTE = re.compile(r"\bforge\s+documente\s+(?:patch-section|write-capture|commit-atomic)\b")
+RE_DOCUMENTE = re.compile(r"\bforge\s+documente\s+(?:patch-section|write-capture|commit-atomic|finalise)\b")
 
 
 def _git(root, *args, timeout=5):
