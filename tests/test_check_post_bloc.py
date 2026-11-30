@@ -257,3 +257,73 @@ def test_cd_puis_commit_apres_point_virgule_ou_pipe(repo, autre_depot, transcrip
 def test_cd_vers_le_depot_courant_puis_commit_ignore(repo, autre_depot, transcript_outils, run_hook):
     cmd = f"cd {autre_depot} && git status; cd {repo} && git commit -m x"
     assert run_hook(repo, {"transcript_path": transcript_outils(_outil("Bash", command=cmd))}) is None
+
+
+# --- auteur des fichiers (0.7.5) : un fichier d'une autre session vivante ne bloque plus ------
+
+@pytest.fixture
+def autre_session(tmp_path):
+    """Transcript d'une autre session, dans le même dossier projet que celui de la session."""
+    def _make(sid, *evenements, age_h=0):
+        p = tmp_path / f"{sid}.jsonl"
+        with open(p, "w", encoding="utf-8") as f:
+            for e in evenements:
+                f.write(json.dumps(e) + "\n")
+        if age_h:
+            t = (dt.datetime.now() - dt.timedelta(hours=age_h)).timestamp()
+            os.utime(p, (t, t))
+        return p
+    return _make
+
+
+def test_fichier_d_une_autre_session_active_ignore(repo, transcript, autre_session, run_hook):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    autre_session("s2", _outil("Write", file_path=str(repo / ENTITE / "cli.py"), content="x"))
+    assert run_hook(repo, {"transcript_path": transcript()}) is None
+
+
+def test_fichier_sans_auteur_connu_bloque(repo, transcript, run_hook):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    assert run_hook(repo, {"transcript_path": transcript()})["decision"] == "block"
+
+
+def test_fichier_nomme_par_bash_de_la_session_bloque(repo, transcript_outils, autre_session, run_hook):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    autre_session("s2", _outil("Edit", file_path=str(repo / ENTITE / "cli.py"), old_string="a", new_string="b"))
+    t = transcript_outils(_outil("Bash", command=f"python3 gen.py > {ENTITE}/cli.py"))
+    assert run_hook(repo, {"transcript_path": t})["decision"] == "block"
+
+
+def test_fichier_d_un_sous_agent_de_la_session_bloque(repo, transcript, autre_session, run_hook, tmp_path):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    t = transcript()
+    sous = tmp_path / "transcript" / "subagents"
+    sous.mkdir(parents=True)
+    (sous / "agent-a.jsonl").write_text(
+        json.dumps(_outil("Write", file_path=str(repo / ENTITE / "cli.py"), content="x")) + "\n", encoding="utf-8")
+    autre_session("s2", _outil("Write", file_path=str(repo / ENTITE / "cli.py"), content="x"))
+    assert run_hook(repo, {"transcript_path": t})["decision"] == "block"
+
+
+def test_fichier_d_une_session_inactive_bloque(repo, transcript, autre_session, run_hook):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    autre_session("s2", _outil("Write", file_path=str(repo / ENTITE / "cli.py"), content="x"), age_h=25)
+    assert run_hook(repo, {"transcript_path": transcript()})["decision"] == "block"
+
+
+def test_nom_vu_seulement_dans_un_resultat_ne_vaut_pas_attribution(repo, transcript, autre_session, run_hook):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    resultat = {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": f"?? {ENTITE}/cli.py"}]}}
+    autre_session("s2", resultat)
+    assert run_hook(repo, {"transcript_path": transcript()})["decision"] == "block"
+
+
+def test_transcript_illisible_bloque(repo, transcript, autre_session, run_hook, tmp_path):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    autre_session("s2", _outil("Write", file_path=str(repo / ENTITE / "cli.py"), content="x"))
+    (tmp_path / "s2.jsonl").chmod(0)
+    try:
+        assert run_hook(repo, {"transcript_path": transcript()})["decision"] == "block"
+    finally:
+        (tmp_path / "s2.jsonl").chmod(0o644)

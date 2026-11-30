@@ -49,9 +49,12 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 DEFAULT_MAX_KB = 8
+VIE_AUTEUR_H = 24          # une autre session est vivante si son transcript a bougé depuis moins de 24 h
+BUDGET_ATTRIBUTION_S = 6   # au-delà, aucun fichier n'est ignoré (le hook a 10 s)
 EXCLUDED_BASENAMES = {"SUBJECTS-INDEX.md", "SUBJECT-POOL-METRICS.md"}
 EXCLUDED_FILES = {".claude/settings.local.json"}
 EXCLUDED_PARTS = ("__pycache__", ".git")
@@ -223,12 +226,17 @@ def _appels_outils(payload):
                 e = json.loads(line)
             except ValueError:
                 continue
-            contenu = (e.get("message") or {}).get("content") if isinstance(e, dict) else None
-            if not isinstance(contenu, list):
-                continue
-            for c in contenu:
-                if isinstance(c, dict) and c.get("type") == "tool_use" and isinstance(c.get("input"), dict):
-                    yield c.get("name"), c["input"]
+            yield from _outils_de(e)
+
+
+def _outils_de(e):
+    """(nom, entrée) des appels d'outils d'un événement de transcript ; jamais leurs résultats."""
+    contenu = (e.get("message") or {}).get("content") if isinstance(e, dict) else None
+    if not isinstance(contenu, list):
+        return
+    for c in contenu:
+        if isinstance(c, dict) and c.get("type") == "tool_use" and isinstance(c.get("input"), dict):
+            yield c.get("name"), c["input"]
 
 
 def _depot_de(chemin):
@@ -276,6 +284,70 @@ def _travail_hors_depot(root, payload):
             if d is not None and d.resolve() != racine:
                 autres.add(d.name)
     return [] if documente else sorted(autres)
+
+
+def _nommes(chemin_transcript, cibles, echeance):
+    """Cibles écrites (Write, Edit, NotebookEdit) ou nommées (commande Bash) par les appels d'outils
+    du transcript. Préfiltre en octets : un transcript qui ne contient aucune cible n'est pas décodé.
+    TimeoutError au-delà de l'échéance (time.monotonic)."""
+    if time.monotonic() > echeance:
+        raise TimeoutError
+    with open(chemin_transcript, "rb") as f:
+        brut = f.read()
+    presentes = [c for c in cibles if c.encode("utf-8") in brut]
+    if not presentes:
+        return set()
+    trouves = set()
+    for n, ligne in enumerate(brut.split(b"\n")):
+        if n % 2000 == 0 and time.monotonic() > echeance:
+            raise TimeoutError
+        if b'"tool_use"' not in ligne:
+            continue
+        try:
+            e = json.loads(ligne)
+        except ValueError:
+            continue
+        for nom, entree in _outils_de(e):
+            if nom in OUTILS_ECRITURE:
+                fp = str(entree.get("file_path") or entree.get("notebook_path") or "")
+                trouves.update(c for c in presentes if fp == c or fp.endswith("/" + c))
+            elif nom == "Bash":
+                cmd = str(entree.get("command") or "")
+                trouves.update(c for c in presentes if c in cmd)
+    return trouves
+
+
+def _attribuer(payload, debut, cibles):
+    """{cible: session auteur} des fichiers à ignorer : écrits ou nommés par une autre session vivante
+    du même dossier projet, et ni par cette session ni par ses sous-agents. Le doute bloque : toute
+    erreur ou un dépassement du budget rend {}."""
+    chemin = payload.get("transcript_path")
+    if not cibles or not chemin or not os.path.isfile(chemin):
+        return {}
+    try:
+        echeance = time.monotonic() + BUDGET_ATTRIBUTION_S
+        moi = Path(chemin).resolve()
+        restantes = list(cibles)
+        for p in [moi, *sorted((moi.with_suffix("") / "subagents").glob("*.jsonl"))]:
+            siennes = _nommes(p, restantes, echeance)
+            restantes = [c for c in restantes if c not in siennes]
+            if not restantes:
+                return {}
+        seuil = max(debut, time.time() - VIE_AUTEUR_H * 3600)
+        dossier = moi.parent
+        autres = [(p.stem, p) for p in dossier.glob("*.jsonl")]
+        autres += [(p.parent.parent.name, p) for p in dossier.glob("*/subagents/*.jsonl")]
+        ignores = {}
+        for auteur, p in autres:
+            if auteur == moi.stem or p.stat().st_mtime < seuil:
+                continue
+            for c in _nommes(p, [c for c in restantes if c not in ignores], echeance):
+                ignores[c] = auteur
+            if len(ignores) == len(restantes):
+                break
+        return ignores
+    except Exception:
+        return {}
 
 
 # ---------------------------------------------------------------------------
@@ -344,12 +416,17 @@ def evaluer(payload, aujourd_hui=None):
         if mtime + 1 < debut:
             continue  # modifié avant la session : pas à cette session de le committer
         touches.append(rel)
+    ignores = _attribuer(payload, debut, touches) if touches else {}
+    touches = [rel for rel in touches if rel not in ignores]
     try:
         hors_depot = _travail_hors_depot(root, payload)
     except Exception:
         hors_depot = []
     if not touches and not hors_depot:
-        return None
+        if not ignores:
+            return None
+        empreinte = hashlib.sha1("\n".join(sorted(ignores)).encode("utf-8")).hexdigest()[:12]
+        return {"decision": None, "ignores": ignores, "empreinte": empreinte, "fichiers": [], "root": root}
 
     par_entite, hors_entite = {}, []
     for rel in touches:
@@ -386,7 +463,8 @@ def evaluer(payload, aujourd_hui=None):
     )
     if avertissements:
         reason += " Avertissement : " + " ; ".join(avertissements) + "."
-    return {"decision": "block", "reason": reason, "empreinte": empreinte, "fichiers": touches, "root": root}
+    return {"decision": "block", "reason": reason, "empreinte": empreinte, "fichiers": touches,
+            "ignores": ignores, "root": root}
 
 
 def main():
@@ -401,7 +479,7 @@ def main():
         resultat = evaluer(payload)
     except Exception:
         return
-    if not resultat:
+    if not resultat or resultat.get("decision") is None:
         return
     root = resultat["root"]
     session = payload.get("session_id")
