@@ -164,7 +164,14 @@ def test_finalise_ecrit_tout_et_committe(projet):
     assert "Quick lié réécrit." in (projet / ORDER / "MEMORY.md").read_text(encoding="utf-8")
     assert git_log(projet)[0] == "docs: x"
     assert _git(projet, "status", "--porcelain") == ""
-    assert any(l.startswith("▸ J") for l in r["etapes"])
+    assert any(l.startswith("▸ J commit+push") and "poussé" in l for l in r["etapes"])
+
+
+def test_etape_sans_push_ne_dit_pas_push(projet):
+    f = projet.parent / "paquet.txt"
+    f.write_text(paquet_simple(), encoding="utf-8")
+    r = run(projet, "finalise", WEIFANG, "--paquet", str(f))
+    assert any(l.startswith("▸ J commit  (") for l in r["etapes"]) and not any("push" in l for l in r["etapes"])
 
 
 def test_finalise_deux_fois_donne_noop(projet):

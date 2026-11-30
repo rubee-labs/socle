@@ -986,7 +986,8 @@ def cmd_finalise(args):
     if c.get("noop"):
         return _ok(statut="noop", arret=None, etapes=etapes, avertissements=avert, candidats=candidats,
                    fichiers=[], sha=None)
-    etapes.append(f"▸ J commit+push  ({len(c.get('paths') or [])} fichier(s), {str(c.get('commit_sha'))[:7]}"
+    etapes.append(("▸ J commit+push" if c.get("pushed") else "▸ J commit")
+                  + f"  ({len(c.get('paths') or [])} fichier(s), {str(c.get('commit_sha'))[:7]}"
                   + (", poussé)" if c.get("pushed") else ")"))
     return _ok(statut="commite", arret=None, etapes=etapes, avertissements=avert, candidats=candidats,
                fichiers=c.get("paths") or chemins, sha=c.get("commit_sha"))
