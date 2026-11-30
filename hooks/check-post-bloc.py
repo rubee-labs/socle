@@ -308,10 +308,21 @@ def _nommes(chemin_transcript, cibles, echeance):
     presentes = [c for c in cibles if c.encode("utf-8") in brut]
     if not presentes:
         return set()
+    # Seules les lignes qui citent une cible peuvent l'attribuer : on les repère par recherche
+    # d'octets, sans découper ni décoder tout le transcript (plusieurs centaines de Mo dans CE).
+    lignes = set()
+    for o in (c.encode("utf-8") for c in presentes):
+        i = brut.find(o)
+        while i != -1:
+            if time.monotonic() > echeance:
+                raise TimeoutError
+            fin = brut.find(b"\n", i)
+            fin = len(brut) if fin == -1 else fin
+            lignes.add((brut.rfind(b"\n", 0, i) + 1, fin))
+            i = brut.find(o, fin)
     trouves = set()
-    for n, ligne in enumerate(brut.split(b"\n")):
-        if n % 2000 == 0 and time.monotonic() > echeance:
-            raise TimeoutError
+    for a, b in lignes:
+        ligne = brut[a:b]
         if b'"tool_use"' not in ligne:
             continue
         try:
