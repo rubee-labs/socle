@@ -284,3 +284,76 @@ def test_paths_en_plus_committes(projet):
     autre.write_text("archivage d'une ancienne décision\n", encoding="utf-8")
     r = finalise(projet, WEIFANG, paquet_simple(), "--paths-en-plus", f"{WEIFANG}/notes.md")
     assert r["statut"] == "commite" and f"{WEIFANG}/notes.md" in _git(projet, "show", "--name-only", "--format=", "HEAD")
+
+
+# --- Task 5 : équivalence finalise ↔ commandes unitaires du SKILL.md 0.7 -------------------------
+
+CAS = {
+    # cas : (sujet, paquet) — même rédaction pour les deux chemins
+    "simple": (WEIFANG, lambda: paquet_simple(statut="closed").replace(
+        f"@@@ decision 2026-11-30-y\nfrontmatter: {FM_DEC % '30j'}\n{CORPS_DEC}\n", "")),
+    "liens": (WEIFANG, lambda: paquet_simple()),
+    "borne": (ORDER, lambda: paquet_order(details=True) .replace("@@@ message", "@@@ rapport 2026-11-30-journal\n### Vieux journal\ntexte recopié\n@@@ message")),
+}
+
+
+def sequence_unitaire(racine, cas):
+    """Le déroulé du SKILL.md 0.7 (phases D, F, F.3, E, H, G, J), commande par commande."""
+    from paquet_lib import lire_paquet
+    projet = _creer_projet(racine)
+    sujet, texte = CAS[cas]
+    pq = lire_paquet(texte())
+    tmp = racine.parent / f"corps-{cas}"
+    ecrits = [f"{sujet}/MEMORY.md"]
+    for kind, lst in (("discussion", pq["discussions"]), ("decision", pq["decisions"])):
+        for c in lst:
+            tmp.write_text(c["body"], encoding="utf-8")
+            ecrits.append(run(projet, "write-capture", sujet, "--kind", kind, "--slug", c["slug"], "--body-file", str(tmp),
+                              "--frontmatter", json.dumps(c["frontmatter"], ensure_ascii=False))["written"])
+    for titre, corps in pq["sections"].items():
+        tmp.write_text(corps, encoding="utf-8")
+        run(projet, "patch-section", sujet, "--section", titre, "--body-file", str(tmp))
+    for r in pq["rapports"]:
+        (projet / sujet / "rapports").mkdir(exist_ok=True)
+        (projet / sujet / "rapports" / f"{r['slug']}.md").write_text(r["body"] + "\n", encoding="utf-8")
+        ecrits.append(f"{sujet}/rapports/{r['slug']}.md")
+    env = dict(os.environ, CLAUDE_FORGE_PROJECT_DIR=str(projet))
+    fr = json.loads(subprocess.run([sys.executable, str(RACINE / "bin/forge_engine.py"), str(projet / sujet)],
+                                   capture_output=True, text=True, cwd=projet, env=env).stdout)
+    le = fr.get("last_event") or {}
+    for c in fr.get("cascade") or []:
+        lie = c["subject_path"] if not Path(c["subject_path"]).is_absolute() else str(Path(c["subject_path"]).resolve().relative_to(projet.resolve()))
+        run(projet, "cascade-last-event", sujet, lie, "--event-ref", f"{le.get('ref') or 'documente'} du subject {Path(sujet).name}")
+        tmp.write_text(pq["quick_lies"][lie], encoding="utf-8")
+        run(projet, "patch-section", lie, "--section", "## Quick", "--body-file", str(tmp))
+        ecrits.append(f"{lie}/MEMORY.md")
+    patch = {"last_event": fr["last_event"]} if fr.get("last_event") else {}
+    od = [f"+{c['slug']}" for c in pq["discussions"] if c["frontmatter"]["status"] == "open"]
+    ad = [f"+{c['slug']}" for c in pq["decisions"] if c["frontmatter"]["status"] == "active"]
+    patch.update({k: v for k, v in (("open_discussions", od), ("active_decisions", ad)) if v})
+    if fr.get("current_state_was_legacy"):
+        patch["forging_state"] = fr["current_state"]
+    run(projet, "patch-frontmatter", sujet, "--patch", json.dumps(patch))
+    run(projet, "patch-frontmatter", sujet, "--patch", json.dumps({"derniere_maj": AUJ}))
+    run(projet, "commit-atomic", "--paths", ",".join(ecrits), "--message", pq["message"], "--push")
+    return projet
+
+
+def finalise_cas(racine, cas):
+    projet = _creer_projet(racine)
+    sujet, texte = CAS[cas]
+    assert finalise(projet, sujet, texte())["statut"] == "commite"
+    return projet
+
+
+def arbre(projet):
+    return {str(f.relative_to(projet)): f.read_bytes()
+            for f in sorted(projet.rglob("*")) if f.is_file() and ".git" not in f.relative_to(projet).parts}
+
+
+@pytest.mark.parametrize("cas", sorted(CAS))
+def test_finalise_equivaut_aux_commandes_unitaires(tmp_path, cas):
+    a = sequence_unitaire(tmp_path / "a" / "projet", cas)
+    b = finalise_cas(tmp_path / "b" / "projet", cas)
+    assert arbre(a) == arbre(b)
+    assert _git(a, "show", "--name-only", "--format=%s", "HEAD") == _git(b, "show", "--name-only", "--format=%s", "HEAD")

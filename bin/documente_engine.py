@@ -154,13 +154,21 @@ def _contexte_redaction(subject, caps):
     ctx["memoire"] = {k: v for k, v in mem.items() if k not in ("ok", "version")}
     ctx["sections"] = _sections_texte(subject / "MEMORY.md")
     for c in (ctx["forge_result"] or {}).get("cascade") or []:
-        chemin = Path(c.get("subject_path") or "")
+        if not c.get("subject_path"):
+            continue
+        chemin = _abs(c["subject_path"])
         if (chemin / "MEMORY.md").is_file():
             ctx["cascade_quick"].append({
                 "path": _rel(chemin),
                 "quick": next((v for k, v in _sections_texte(chemin / "MEMORY.md").items() if "Quick" in k), ""),
             })
     return ctx
+
+
+def _abs(chemin):
+    """Chemin rendu par forge_engine (relatif au dossier projet) en chemin absolu, quel que soit le cwd."""
+    chemin = Path(chemin)
+    return (chemin if chemin.is_absolute() else get_project_dir() / chemin).resolve()
 
 
 def _rel(chemin):
@@ -911,7 +919,7 @@ def cmd_finalise(args):
     if "links" in caps:
         quick_lies = {str((project_dir / k).resolve()) if not Path(k).is_absolute() else str(Path(k).resolve()): v
                       for k, v in paquet["quick_lies"].items()}
-        cibles = [Path(c["subject_path"]).resolve() for c in fr.get("cascade") or [] if c.get("subject_path")]
+        cibles = [_abs(c["subject_path"]) for c in fr.get("cascade") or [] if c.get("subject_path")]
         manquants = [_rel(c) for c in cibles if str(c) not in quick_lies]
         if manquants:
             return arret("quick_lies_manquants", manquants)
