@@ -80,9 +80,9 @@ sys.path.insert(0, str(RACINE / "bin"))
 
 def test_paquet_complet_lu():
     from paquet_lib import lire_paquet
-    p = lire_paquet("@@@ discussion 2026-11-30-x\nfrontmatter: {\"status\": \"open\"}\nCorps.\n"
+    p = lire_paquet("@@@ discussion 2026-11-30-x\nfrontmatter: {\"date\": \"2026-11-30\", \"type\": \"discussion\", \"status\": \"open\"}\nCorps.\n"
                     "@@@ section ## Quick\nNouveau quick.\n@@@ message\ndocs: x\n")
-    assert p["discussions"][0]["slug"] == "2026-11-30-x" and p["discussions"][0]["frontmatter"] == {"status": "open"}
+    assert p["discussions"][0]["slug"] == "2026-11-30-x" and p["discussions"][0]["frontmatter"]["status"] == "open"
     assert p["discussions"][0]["body"] == "Corps."
     assert p["sections"] == {"## Quick": "Nouveau quick."} and p["message"] == "docs: x"
     assert p["decisions"] == [] and p["quick_lies"] == {} and p["rapports"] == [] and p["frontmatter"] is None
@@ -90,7 +90,7 @@ def test_paquet_complet_lu():
 
 def test_paquet_tous_les_blocs():
     from paquet_lib import lire_paquet
-    p = lire_paquet("@@@ decision 2026-11-30-y\nfrontmatter: {\"status\": \"active\"}\ncle: valeur\n"
+    p = lire_paquet("@@@ decision 2026-11-30-y\nfrontmatter: {\"date\": \"2026-11-30\", \"type\": \"decision\", \"status\": \"active\"}\ncle: valeur\n"
                     "@@@ quick-lie services/a/b\nQuick lié.\n@@@ rapport 2026-11-30-r\n### Vieux\ntexte\n"
                     "@@@ frontmatter\n{\"active_decisions\": [\"-ancienne\"]}\n")
     assert p["decisions"][0]["body"] == "cle: valeur"
@@ -364,3 +364,86 @@ def test_finalise_equivaut_aux_commandes_unitaires(tmp_path, cas):
     b = finalise_cas(tmp_path / "b" / "projet", cas)
     assert arbre(a) == arbre(b)
     assert _git(a, "show", "--name-only", "--format=%s", "HEAD") == _git(b, "show", "--name-only", "--format=%s", "HEAD")
+
+
+# --- Correctifs de la relecture finale ---------------------------------------------------------------
+
+def _ancienne_decision_active(projet):
+    s = projet / WEIFANG
+    (s / "decisions").mkdir(exist_ok=True)
+    (s / "decisions/2026-11-01-ancienne.yaml").write_text(
+        "---\ndate: 2026-11-01\ntype: decision\nparameters:\n  delai_paiement: 60j\nstatus: active\n---\nx: 1\n", encoding="utf-8")
+    run(projet, "patch-frontmatter", WEIFANG, "--patch", '{"active_decisions": ["+2026-11-01-ancienne"]}')
+    _git(projet, "add", "-A"); _git(projet, "commit", "-qm", "ancienne décision")
+    return s / "decisions/2026-11-01-ancienne.yaml"
+
+
+def test_conflit_leve_en_archivant_l_ancienne_decision(projet):
+    ancienne = _ancienne_decision_active(projet)
+    ancienne.write_text(ancienne.read_text(encoding="utf-8").replace("status: active", "status: archived"), encoding="utf-8")
+    r = finalise(projet, WEIFANG, paquet_simple(delai="30j", extra='@@@ frontmatter\n{"active_decisions": ["-2026-11-01-ancienne"]}\n'),
+                 "--paths-en-plus", f"{WEIFANG}/decisions/2026-11-01-ancienne.yaml")
+    assert r["statut"] == "commite", r
+    assert "2026-11-01-ancienne" not in (frontmatter(projet, WEIFANG).get("active_decisions") or [])
+
+
+@pytest.mark.parametrize("texte", [
+    "@@@ message\nm1\n@@@ message\nm2\n",                                                   # bloc unique en double
+    "@@@ section ## Quick\na\n@@@ section ## Quick\nb\n",
+    "@@@ discussion 2026-11-30-f\nfrontmatter: {}\ncorps\n",                               # capture sans date/type/status
+    f"@@@ discussion 2026-11-30-x\nfrontmatter: {FM_DISC % 'open'}\na\n@@@ discussion 2026-11-30-x\nfrontmatter: {FM_DISC % 'open'}\nb\n",
+])
+def test_paquet_ambigu_refuse(texte):
+    from paquet_lib import PaquetInvalide, lire_paquet
+    with pytest.raises(PaquetInvalide):
+        lire_paquet(texte)
+
+
+def test_derniere_maj_a_jour_apres_relance(projet):
+    # Scénario de la relecture : sujet déjà documenté, puis une relance qui ne change que le Quick.
+    assert finalise(projet, WEIFANG, paquet_simple())["statut"] == "commite"
+    run(projet, "patch-frontmatter", WEIFANG, "--patch", '{"derniere_maj": "2026-01-01"}')
+    _git(projet, "commit", "-qam", "vieille date")
+    assert finalise(projet, WEIFANG, "@@@ section ## Quick\nQuick v2.\n@@@ message\ndocs: q\n")["statut"] == "arret"
+    assert finalise(projet, WEIFANG, f"@@@ section ## Quick\nQuick v2.\n@@@ quick-lie {ORDER}\nQL2\n@@@ message\ndocs: q\n")["statut"] == "commite"
+    assert str(frontmatter(projet, WEIFANG)["derniere_maj"]) == AUJ
+
+
+def test_scan_impacted_aussi_a_la_relance(projet):
+    assert finalise(projet, WEIFANG, paquet_simple(quick_lie=False))["statut"] == "arret"
+    r = finalise(projet, WEIFANG, paquet_simple())
+    assert any(l.startswith("▸ I scan-impacted") for l in r["etapes"]), r["etapes"]
+
+
+def test_balises_okf_perdues_refusees_sans_rien_ecrire(projet):
+    md = projet / WEIFANG / "MEMORY.md"
+    md.write_text(md.read_text(encoding="utf-8").rstrip("\n")
+                  + "\n\n## Détails\n\nTexte.\n\n<!-- okf-links:start -->\n## Liens\n- x\n<!-- okf-links:end -->\n", encoding="utf-8")
+    _git(projet, "commit", "-qam", "liens okf")
+    r = finalise(projet, WEIFANG, paquet_simple(extra="@@@ section ## Détails\nTexte réécrit sans les balises.\n"))
+    assert r["ok"] is False and r["code"] == "okf_links"
+    assert not (projet / WEIFANG / "discussions/2026-11-30-x.md").exists()
+
+
+def test_capture_corrigee_apres_arret_remplace_la_version_non_committee(projet):
+    assert finalise(projet, WEIFANG, paquet_simple(quick_lie=False))["statut"] == "arret"
+    r = finalise(projet, WEIFANG, paquet_simple().replace("Discussion de test.", "Discussion corrigée."))
+    assert r["statut"] == "commite", r
+    assert "Discussion corrigée." in (projet / WEIFANG / "discussions/2026-11-30-x.md").read_text(encoding="utf-8")
+    assert _git(projet, "status", "--porcelain") == ""
+
+
+def test_erreur_interne_rend_du_json(projet):
+    (projet / WEIFANG / "MEMORY.md").chmod(0o444)
+    try:
+        r = finalise(projet, WEIFANG, paquet_simple())
+    finally:
+        (projet / WEIFANG / "MEMORY.md").chmod(0o644)
+    assert r["ok"] is False and r["code"] == "erreur_interne"
+
+
+def test_relance_identique_un_autre_jour_reste_noop(projet):
+    assert finalise(projet, WEIFANG, paquet_simple())["statut"] == "commite"
+    run(projet, "patch-frontmatter", WEIFANG, "--patch", '{"derniere_maj": "2026-01-01"}')
+    _git(projet, "commit", "-qam", "la veille")
+    assert finalise(projet, WEIFANG, paquet_simple())["statut"] == "noop"

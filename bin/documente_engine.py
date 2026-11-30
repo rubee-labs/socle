@@ -820,7 +820,33 @@ def _patch_section_si_change(memory_md, titre, corps):
     return True
 
 
+OKF = ("<!-- okf-links:start -->", "<!-- okf-links:end -->")
+
+
+def _git_projet(*a):
+    return subprocess.run(["git", "-C", str(get_project_dir()), *a], capture_output=True, text=True)
+
+
+def _suivi(chemin):
+    """Vrai si le fichier est connu de git (committé) ; un fichier non suivi vient d'un passage précédent."""
+    return _git_projet("ls-files", "--error-unmatch", "--", str(chemin)).returncode == 0
+
+
+def _differe_de_head(chemin):
+    """Vrai si le fichier diffère de sa version committée (ou n'est pas committé)."""
+    r = _git_projet("show", f"HEAD:{_rel(chemin)}")
+    return r.returncode != 0 or r.stdout != Path(chemin).read_text(encoding="utf-8")
+
+
 def cmd_finalise(args):
+    """Enveloppe : toute erreur imprévue rend un JSON (contrat des commandes), jamais une trace."""
+    try:
+        return _finalise(args)
+    except Exception as e:  # noqa: BLE001
+        return _err(f"{type(e).__name__}: {e}", code="erreur_interne")
+
+
+def _finalise(args):
     """Applique le paquet rédigé par Claude, puis enchaîne cascade, frontmatter, contrôles et commit.
 
     Arrêts (statut "arret", rien n'est committé) : conflits (avant toute écriture), borne,
@@ -856,16 +882,28 @@ def cmd_finalise(args):
     captures = [("discussion", c) for c in paquet["discussions"]] + [("decision", c) for c in paquet["decisions"]]
     for kind, c in captures:
         cible = _cible_capture(p, kind, c["slug"])
-        if cible.exists() and cible.read_text(encoding="utf-8") != _contenu_capture(c["frontmatter"], c["body"]):
+        if (cible.exists() and cible.read_text(encoding="utf-8") != _contenu_capture(c["frontmatter"], c["body"])
+                and _suivi(cible)):
             return _err(f"file already exists: {cible}", code="exists")
     for r in paquet["rapports"]:
         cible = p / "rapports" / f"{r['slug']}.md"
-        if cible.exists() and cible.read_text(encoding="utf-8") != r["body"].rstrip("\n") + "\n":
+        if cible.exists() and cible.read_text(encoding="utf-8") != r["body"].rstrip("\n") + "\n" and _suivi(cible):
             return _err(f"file already exists: {cible}", code="exists")
+    actuelles = _sections_texte(md)
+    for titre, corps in paquet["sections"].items():
+        if any(actuelles.get(titre, "").count(b) != corps.count(b) for b in OKF):
+            return _err(f"{titre} : les balises {OKF[0]} / {OKF[1]} doivent être conservées telles quelles",
+                        code="okf_links")
+    retirees = {str(x)[1:] for x in ((paquet["frontmatter"] or {}).get("active_decisions") or [])
+                if str(x).startswith("-")}
     for _, c in [x for x in captures if x[0] == "decision"]:
         params = c["frontmatter"].get("parameters")
         if isinstance(params, dict) and params and not _cible_capture(p, "decision", c["slug"]).exists():
             r = cmd_check_coherence(_ns(path=str(p), decision_yaml=json.dumps(params)))
+            # Une ancienne décision archivée (fichier non active) ou retirée par le bloc frontmatter ne compte plus.
+            conflits = [x for x in r.get("conflicts") or [] if x["old_decision"] not in retirees
+                        and (parse_frontmatter(p / "decisions" / f"{x['old_decision']}.yaml") or {}).get("status") == "active"]
+            r["conflicts"] = conflits
             if r.get("ok") and r.get("conflicts"):
                 etapes.append(f"▸ C capture  (conflit avec {', '.join(x['old_decision'] for x in r['conflicts'])})")
                 return arret("conflits", r["conflicts"])
@@ -874,9 +912,11 @@ def cmd_finalise(args):
     nouvelles, deja = [], []   # deja : écrits par un passage précédent (arrêt puis relance), à committer aussi
     for kind, c in captures:
         cible = _cible_capture(p, kind, c["slug"])
-        if cible.exists():
-            deja.append(_rel(cible))
+        if cible.exists() and cible.read_text(encoding="utf-8") == _contenu_capture(c["frontmatter"], c["body"]):
+            deja.append((kind, _rel(cible)))
             continue
+        if cible.exists():
+            cible.unlink()  # version non committée d'un passage précédent, corrigée par Claude
         tmp = _ecrire_temp(c["body"])
         try:
             r = cmd_write_capture(_ns(path=str(p), kind=kind, slug=c["slug"], body_file=tmp,
@@ -896,8 +936,8 @@ def cmd_finalise(args):
         _patch_section_si_change(md, titre, corps)
     for r in paquet["rapports"]:
         cible = p / "rapports" / f"{r['slug']}.md"
-        if cible.exists():
-            deja.append(_rel(cible))
+        if cible.exists() and cible.read_text(encoding="utf-8") == r["body"].rstrip("\n") + "\n":
+            deja.append(("rapport", _rel(cible)))
         else:
             cible.parent.mkdir(parents=True, exist_ok=True)
             cible.write_text(r["body"].rstrip("\n") + "\n", encoding="utf-8")
@@ -955,7 +995,9 @@ def cmd_finalise(args):
                                           expected_hash=None))
             if not r.get("ok"):
                 return _err(r.get("error"), code=r.get("code", "patch_failed"))
-    if md.read_text(encoding="utf-8") != avant or nouvelles:
+    # derniere_maj suit un vrai changement : ce passage, un passage précédent non committé (arrêt), jamais un rejeu.
+    if md.read_text(encoding="utf-8") != avant or nouvelles or _differe_de_head(md) \
+            or any(not _suivi(project_dir / x) for _, x in deja):
         cmd_patch_frontmatter(_ns(path=str(p), patch=json.dumps({"derniere_maj": _dt.date.today().isoformat()}),
                                   dry_run=False, expected_hash=None))
         etapes.append("▸ G patch-frontmatter  (" + ", ".join(sorted(patch) + ["derniere_maj"]) + ")")
@@ -967,13 +1009,13 @@ def cmd_finalise(args):
         except Exception as e:  # noqa: BLE001
             avert.append(f"autolink : {e}")
     candidats = []
-    if any(k == "decision" for k, _ in nouvelles):
+    if any(k == "decision" for k, _ in nouvelles) or any(k == "decision" for k, _ in deja):
         sc = cmd_scan_impacted(_ns(path=str(p)))
         candidats = sc.get("candidates") or []
         etapes.append(f"▸ I scan-impacted  ({len(candidats)} candidat(s) à juger)")
 
     # 10. Commit atomique de tout ce que finalise a écrit.
-    chemins = [_rel(md)] + ecrits + deja + lies + [x.strip() for x in (args.paths_en_plus or "").split(",") if x.strip()]
+    chemins = [_rel(md)] + ecrits + [x for _, x in deja] + lies + [x.strip() for x in (args.paths_en_plus or "").split(",") if x.strip()]
     message = paquet["message"] or f"docs({p.name}): /documente"
     c = cmd_commit_atomic(_ns(paths=",".join(dict.fromkeys(chemins)), message=message, push=args.push))
     if not c.get("ok"):

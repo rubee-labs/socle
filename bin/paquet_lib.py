@@ -58,6 +58,9 @@ def _capture(typ, slug, lignes):
         raise PaquetInvalide(f"bloc {typ} {slug} : frontmatter JSON invalide ({e})") from None
     if not isinstance(fm, dict):
         raise PaquetInvalide(f"bloc {typ} {slug} : le frontmatter doit être un objet JSON")
+    manquants = [k for k in ("date", "type", "status") if not fm.get(k)]
+    if manquants:
+        raise PaquetInvalide(f"bloc {typ} {slug} : frontmatter sans {', '.join(manquants)}")
     return {"slug": slug, "frontmatter": fm, "body": "\n".join(lignes[1:]).strip("\n")}
 
 
@@ -65,7 +68,13 @@ def lire_paquet(texte):
     """Analyse le paquet et rend un dict ; lève PaquetInvalide au moindre défaut."""
     p = {"discussions": [], "decisions": [], "sections": {}, "quick_lies": {}, "rapports": [],
          "frontmatter": None, "message": None}
+    vus = set()
     for typ, arg, lignes in _blocs(texte):
+        # Un bloc en double trahit presque toujours une ligne `@@@` glissée dans un corps : refus.
+        cle = (typ, arg if typ not in ("message", "frontmatter") else "")
+        if cle in vus:
+            raise PaquetInvalide(f"bloc en double : @@@ {typ} {arg}".rstrip())
+        vus.add(cle)
         corps = "\n".join(lignes).strip("\n")
         if typ in ("discussion", "decision"):
             p[typ + "s"].append(_capture(typ, arg, lignes))

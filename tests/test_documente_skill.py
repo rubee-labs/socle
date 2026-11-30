@@ -16,7 +16,8 @@ def test_regles_d_execution_dans_le_noyau():
     noyau = SKILL.read_text(encoding="utf-8")
     for regle in ("Aucune question", "Idempotent", "Commit atomique", "Cascade horizontale = 1 niveau strict",
                   "Préserver les sections custom", "Propagation = proposition", "options_considerees", "mktemp",
-                  "forge documente finalise", "@@@ discussion", "conflits", "borne", "quick_lies_manquants"):
+                  "forge documente finalise", "@@@ discussion", "conflits", "borne", "quick_lies_manquants",
+                  "okf-links", "decision_echue", "confirmation.verdict", "erreur_interne"):
         assert regle in noyau, regle
 
 

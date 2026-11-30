@@ -45,6 +45,8 @@ Après une décision ou une discussion aboutie ; après qu'un flux a ajouté un 
 - **Pas de décision si la discussion n'est pas aboutie** : discussion seule, `status: open`.
 - **Une décision porte ses options écartées et sa preuve** : clés `options_considerees` (liste `{option, retenue, raison}`) et `confirmation` (`{preuve, echeance}`) à la racine du corps YAML. Sinon `finalise` avertit ; compléter si la conversation le permet.
 - **Préserver les sections custom** du `## Détails` (`### Notes libres`, `### Stress tests à prévoir`, sections versées par une conversion), sauf les sous-sections de journal (titre qui commence par une date, ou `### Décision du …`, `### Exécution du …`, `### Checkpoint du …`, `### Bilan du …`).
+- **Balises `okf-links`** : `<!-- okf-links:start -->` et `<!-- okf-links:end -->` encadrent `## Liens` ; une section qui les contient les garde telles quelles (sinon `finalise` refuse : `okf_links`).
+- **Décision échue** : si une alerte `decision_echue` est visible sur le subject, proposer de rendre le verdict (`confirmation.verdict: {date, resultat, note}` dans le fichier de la décision, passé en `--paths-en-plus`) dans la même invocation.
 - **Cascade horizontale = 1 niveau strict** : sur un sujet lié, seul son `## Quick` est réécrit, jamais son `## Détails`.
 - **Aucune transition d'état automatique** : `actif → archived` et retour seulement à la demande de l'utilisateur. `finalise` normalise seul un `forging_state` legacy (`seed`, `tentative`…) en `actif`.
 - **Idempotent** : sans nouvel input, aucune section n'est réécrite ; `finalise` rend `noop`.
@@ -107,7 +109,8 @@ Chaque bloc est facultatif ; un bloc s'ouvre sur une ligne `@@@ <type>` en colon
 - **`conflits`** : la décision contredit une décision active (`arret.detail`). Montrer le conflit à l'utilisateur : archiver l'ancienne (`Edit` de son fichier, bloc `frontmatter` avec `-<slug>`, chemin passé en `--paths-en-plus`), modifier la nouvelle, ou annuler. Puis relancer.
 - **`borne`** : faire la F.3 et relancer avec le **paquet complet**, plus le `## Détails` réduit et les `rapport`. Les captures déjà écrites et identiques sont sautées, puis committées.
 - **`quick_lies_manquants`** : ajouter les blocs `quick-lie` des chemins listés et relancer avec le paquet complet.
-- `ok: false` (`paquet_invalide`, `exists`) : rien n'est écrit ; corriger le paquet (un slug déjà pris par un autre contenu en demande un nouveau).
+- `ok: false` avec `paquet_invalide`, `okf_links` ou `exists` (slug déjà committé avec un autre contenu) : rien n'est écrit ; corriger le paquet (nouveau slug pour `exists`). Une capture non committée d'un passage précédent est simplement remplacée.
+- `ok: false` avec `erreur_interne` ou une erreur git : l'état peut être partiel ; lire l'erreur, corriger, relancer le paquet complet.
 
 ### Après finalise
 
