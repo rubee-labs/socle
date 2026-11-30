@@ -71,3 +71,50 @@ def test_prepare_rend_tout_pour_rediger(projet):
 def test_prepare_dossier_neuf_inchange(projet):
     r = run(projet, "prepare", f"{SUJETS}/nouveau")
     assert r["needs_creation"] and "forge_result" not in r
+
+
+# --- Task 2 : lecture du paquet ------------------------------------------------------------------
+
+sys.path.insert(0, str(RACINE / "bin"))
+
+
+def test_paquet_complet_lu():
+    from paquet_lib import lire_paquet
+    p = lire_paquet("@@@ discussion 2026-11-30-x\nfrontmatter: {\"status\": \"open\"}\nCorps.\n"
+                    "@@@ section ## Quick\nNouveau quick.\n@@@ message\ndocs: x\n")
+    assert p["discussions"][0]["slug"] == "2026-11-30-x" and p["discussions"][0]["frontmatter"] == {"status": "open"}
+    assert p["discussions"][0]["body"] == "Corps."
+    assert p["sections"] == {"## Quick": "Nouveau quick."} and p["message"] == "docs: x"
+    assert p["decisions"] == [] and p["quick_lies"] == {} and p["rapports"] == [] and p["frontmatter"] is None
+
+
+def test_paquet_tous_les_blocs():
+    from paquet_lib import lire_paquet
+    p = lire_paquet("@@@ decision 2026-11-30-y\nfrontmatter: {\"status\": \"active\"}\ncle: valeur\n"
+                    "@@@ quick-lie services/a/b\nQuick lié.\n@@@ rapport 2026-11-30-r\n### Vieux\ntexte\n"
+                    "@@@ frontmatter\n{\"active_decisions\": [\"-ancienne\"]}\n")
+    assert p["decisions"][0]["body"] == "cle: valeur"
+    assert p["quick_lies"] == {"services/a/b": "Quick lié."}
+    assert p["rapports"] == [{"slug": "2026-11-30-r", "body": "### Vieux\ntexte"}]
+    assert p["frontmatter"] == {"active_decisions": ["-ancienne"]}
+
+
+def test_paquet_corps_avec_arobases_non_en_tete_conserve():
+    from paquet_lib import lire_paquet
+    p = lire_paquet("@@@ section ## Détails\nExemple :\n  @@@ indenté reste du corps\n@@@@ quatre aussi\n")
+    assert "@@@ indenté" in p["sections"]["## Détails"] and "@@@@ quatre" in p["sections"]["## Détails"]
+
+
+@pytest.mark.parametrize("texte", [
+    "@@@ inconnu x\ncorps\n",                     # type inconnu
+    "@@@ decision 2026-11-30-y\nfrontmatter: {pas du json}\ncorps\n",
+    "@@@ discussion \nfrontmatter: {}\ncorps\n",  # slug vide
+    "@@@ section Quick\ncorps\n",                 # titre sans ##
+    "texte avant le premier bloc\n@@@ message\nm\n",
+    "@@@ discussion 2026-11-30-x\npas de ligne frontmatter\n",
+    "@@@ frontmatter\n[1, 2]\n",                  # pas un objet JSON
+])
+def test_paquet_mal_forme_refuse(texte):
+    from paquet_lib import PaquetInvalide, lire_paquet
+    with pytest.raises(PaquetInvalide):
+        lire_paquet(texte)
