@@ -348,3 +348,73 @@ def test_block_journalise_aussi_les_ignores(repo, transcript, autre_session, run
     assert res["decision"] == "block" and "1 fichier(s) non committé(s)" in res["reason"]
     entree = json.loads((tmp_path / "post_bloc_hook.log").read_text(encoding="utf-8").splitlines()[-1])
     assert entree["event"] == "block" and entree["ignores"] == {f"{ENTITE}/cli.py": "s2"}
+
+
+# --- correctifs de la relecture finale (0.7.5) -----------------------------------------------
+
+def _write(repo, rel):
+    return _outil("Write", file_path=str(repo / rel), content="x")
+
+
+def test_trop_de_fichiers_bloque_sans_attribution(repo, transcript, autre_session, run_hook):
+    # Au-delà de 40 fichiers (MAX_CIBLES_ATTRIBUTION), on ne cherche pas d'auteur : le hook bloque comme en 0.7.4.
+    noms = [f"{ENTITE}/f{i}.py" for i in range(41)]
+    for n in noms:
+        (repo / n).write_text("x", encoding="utf-8")
+    autre_session("s2", *[_write(repo, n) for n in noms])
+    assert run_hook(repo, {"transcript_path": transcript()})["decision"] == "block"
+
+
+def test_budget_depasse_bloque(repo, transcript, autre_session, run_hook, monkeypatch):
+    monkeypatch.setenv("SOCLE_POST_BLOC_BUDGET_S", "0")
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    autre_session("s2", _write(repo, f"{ENTITE}/cli.py"))
+    assert run_hook(repo, {"transcript_path": transcript()})["decision"] == "block"
+
+
+def test_auteur_inactif_depuis_la_modification_bloque(repo, transcript, autre_session, run_hook):
+    # B a cité le fichier puis s'est arrêté il y a 2 h ; le fichier vient d'être réécrit (script de cette session).
+    t = transcript(start=dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=3))
+    autre_session("s2", _outil("Bash", command=f"cat {repo / ENTITE / 'cli.py'}"), age_h=2)
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    assert run_hook(repo, {"transcript_path": t})["decision"] == "block"
+
+
+def test_sous_agent_de_workflow_de_la_session_bloque(repo, transcript, autre_session, run_hook, tmp_path):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    t = transcript()
+    wf = tmp_path / "transcript" / "subagents" / "workflows" / "wf_1"
+    wf.mkdir(parents=True)
+    (wf / "agent-a.jsonl").write_text(json.dumps(_write(repo, f"{ENTITE}/cli.py")) + "\n", encoding="utf-8")
+    autre_session("s2", _write(repo, f"{ENTITE}/cli.py"))
+    assert run_hook(repo, {"transcript_path": t})["decision"] == "block"
+
+
+def test_outil_quelconque_de_la_session_bloque(repo, transcript_outils, autre_session, run_hook):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    autre_session("s2", _write(repo, f"{ENTITE}/cli.py"))
+    t = transcript_outils(_outil("mcp__mail__save_attachment", email_id="1", output_path=str(repo / ENTITE / "cli.py")))
+    assert run_hook(repo, {"transcript_path": t})["decision"] == "block"
+
+
+def test_meme_nom_dans_un_autre_depot_ne_vaut_pas_attribution(repo, transcript, autre_session, run_hook, tmp_path):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    autre_session("s2", _outil("Write", file_path=str(tmp_path / "ailleurs" / ENTITE / "cli.py"), content="x"))
+    assert run_hook(repo, {"transcript_path": transcript()})["decision"] == "block"
+
+
+def test_sous_agent_de_workflow_d_une_autre_session_ignore(repo, transcript, run_hook, tmp_path):
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    wf = tmp_path / "s2" / "subagents" / "workflows" / "wf_1"
+    wf.mkdir(parents=True)
+    (wf / "agent-b.jsonl").write_text(json.dumps(_write(repo, f"{ENTITE}/cli.py")) + "\n", encoding="utf-8")
+    assert run_hook(repo, {"transcript_path": transcript()}) is None
+
+
+def test_citation_bien_avant_la_modification_ne_vaut_pas_attribution(repo, transcript, autre_session, run_hook):
+    # B, toujours active, a écrit le fichier il y a 2 h ; il vient d'être réécrit par autre chose : B n'en est plus l'auteur.
+    (repo / ENTITE / "cli.py").write_text("x", encoding="utf-8")
+    vieux = dict(_write(repo, f"{ENTITE}/cli.py"), timestamp=(dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).isoformat())
+    autre_session("s2", vieux)
+    t = transcript(start=dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=3))
+    assert run_hook(repo, {"transcript_path": t})["decision"] == "block"

@@ -65,7 +65,8 @@ from pathlib import Path
 
 DEFAULT_MAX_KB = 8
 VIE_AUTEUR_H = 24          # une autre session est vivante si son transcript a bougé depuis moins de 24 h
-BUDGET_ATTRIBUTION_S = 6   # au-delà, aucun fichier n'est ignoré (le hook a 10 s)
+BUDGET_ATTRIBUTION_S = 5   # au-delà, aucun fichier n'est ignoré (le hook a 10 s ; SOCLE_POST_BLOC_BUDGET_S le change)
+MAX_CIBLES_ATTRIBUTION = 40  # au-delà, on ne cherche pas d'auteur : le hook bloque comme en 0.7.4
 EXCLUDED_BASENAMES = {"SUBJECTS-INDEX.md", "SUBJECT-POOL-METRICS.md"}
 EXCLUDED_FILES = {".claude/settings.local.json"}
 EXCLUDED_PARTS = ("__pycache__", ".git")
@@ -297,15 +298,69 @@ def _travail_hors_depot(root, payload):
     return [] if documente else sorted(autres)
 
 
-def _nommes(chemin_transcript, cibles, echeance):
-    """Cibles écrites (Write, Edit, NotebookEdit) ou nommées (commande Bash) par les appels d'outils
-    du transcript. Préfiltre en octets : un transcript qui ne contient aucune cible n'est pas décodé.
-    TimeoutError au-delà de l'échéance (time.monotonic)."""
+def _budget():
+    try:
+        return float(os.environ.get("SOCLE_POST_BLOC_BUDGET_S", BUDGET_ATTRIBUTION_S))
+    except ValueError:
+        return BUDGET_ATTRIBUTION_S
+
+
+def _motif_strict(cible, racines):
+    """Une commande nomme la cible si elle l'écrit en chemin absolu sous une racine du dépôt, ou en
+    chemin relatif précédé d'un séparateur de mot : jamais comme fin d'un chemin d'un autre dépôt."""
+    avant = "|".join([r"(?:^|(?<=[\s'\"=<>(]))"] + [re.escape(r.rstrip("/") + "/") for r in racines])
+    return re.compile(f"(?:{avant}){re.escape(cible)}(?=$|[\\s'\";|&)<>])")
+
+
+RE_TS = re.compile(rb'"timestamp":\s*"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)')
+FENETRE_AUTEUR_S = 600     # l'auteur a cité le fichier au plus 10 min avant sa dernière modification
+
+
+def _iso_utc(epoch):
+    return _dt.datetime.fromtimestamp(epoch, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _lire_depuis(chemin, depuis):
+    """Octets du transcript (append-only, horodaté en UTC) à partir d'un point antérieur à `depuis`,
+    trouvé par dichotomie sur le fichier sans le lire en entier. Dans le doute, lit plus tôt."""
+    iso = _iso_utc(depuis).encode()
+    with open(chemin, "rb") as f:
+        lo, hi = 0, f.seek(0, 2)
+        while hi - lo > 1_000_000:
+            mid = (lo + hi) // 2
+            f.seek(mid)
+            f.readline()
+            m = RE_TS.search(f.read(262144))
+            if m is not None and m.group(1) < iso:
+                lo = mid
+            else:
+                hi = mid
+        f.seek(lo)
+        return f.read()
+
+
+def _nommes(chemin_transcript, cibles, echeance, racines=None, depuis=None):
+    """Cibles citées par les appels d'outils du transcript (jamais par leurs résultats).
+
+    racines None (la session et ses sous-agents) : large, toute entrée de tout outil qui contient la
+    cible compte — la session s'attribue au moindre doute, donc le fichier bloque.
+    racines données (les autres sessions) : strict, Write/Edit/NotebookEdit sur le chemin absolu exact
+    dans ce dépôt, ou commande Bash qui le nomme (`_motif_strict`).
+    depuis (epoch, avec racines) : seuls les appels datés après comptent, et seule la fin du transcript
+    est lue. Préfiltre en octets ; TimeoutError dès l'échéance (time.monotonic) dépassée."""
     if time.monotonic() > echeance:
         raise TimeoutError
-    with open(chemin_transcript, "rb") as f:
-        brut = f.read()
-    presentes = [c for c in cibles if c.encode("utf-8") in brut]
+    if depuis is not None:
+        brut = _lire_depuis(chemin_transcript, depuis)
+    else:
+        with open(chemin_transcript, "rb") as f:
+            brut = f.read()
+    presentes = []
+    for c in cibles:
+        if time.monotonic() > echeance:
+            raise TimeoutError
+        if c.encode("utf-8") in brut:
+            presentes.append(c)
     if not presentes:
         return set()
     # Seules les lignes qui citent une cible peuvent l'attribuer : on les repère par recherche
@@ -320,6 +375,9 @@ def _nommes(chemin_transcript, cibles, echeance):
             fin = len(brut) if fin == -1 else fin
             lignes.add((brut.rfind(b"\n", 0, i) + 1, fin))
             i = brut.find(o, fin)
+    if racines is not None:
+        absolus = {c: {r.rstrip("/") + "/" + c for r in racines} for c in presentes}
+        motifs = {c: _motif_strict(c, racines) for c in presentes}
     trouves = set()
     for a, b in lignes:
         ligne = brut[a:b]
@@ -329,41 +387,58 @@ def _nommes(chemin_transcript, cibles, echeance):
             e = json.loads(ligne)
         except ValueError:
             continue
+        if depuis is not None and str(e.get("timestamp") or "9")[:19] < _iso_utc(depuis):
+            continue  # citation antérieure à la dernière modification : pas l'auteur de cette version
         for nom, entree in _outils_de(e):
-            if nom in OUTILS_ECRITURE:
+            if racines is None:
+                texte = json.dumps(entree, ensure_ascii=False)
+                trouves.update(c for c in presentes if c in texte)
+            elif nom in OUTILS_ECRITURE:
                 fp = str(entree.get("file_path") or entree.get("notebook_path") or "")
-                trouves.update(c for c in presentes if fp == c or fp.endswith("/" + c))
+                trouves.update(c for c in presentes if fp in absolus[c])
             elif nom == "Bash":
                 cmd = str(entree.get("command") or "")
-                trouves.update(c for c in presentes if c in cmd)
+                trouves.update(c for c in presentes if motifs[c].search(cmd))
     return trouves
 
 
-def _attribuer(payload, debut, cibles):
-    """{cible: session auteur} des fichiers à ignorer : écrits ou nommés par une autre session vivante
-    du même dossier projet, et ni par cette session ni par ses sous-agents. Le doute bloque : toute
-    erreur ou un dépassement du budget rend {}."""
+def _attribuer(payload, debut, cibles, root):
+    """{cible: session auteur} des fichiers à ignorer. cibles : {chemin relatif: mtime du fichier}.
+
+    Un fichier est ignoré s'il est cité (strict) par une AUTRE session du même dossier projet dont le
+    transcript a bougé après le fichier et depuis moins de 24 h, et cité (large) ni par cette session
+    ni par ses sous-agents (workflows compris). Le doute bloque : plus de MAX_CIBLES_ATTRIBUTION
+    fichiers, toute erreur ou un budget dépassé rendent {}."""
     chemin = payload.get("transcript_path")
-    if not cibles or not chemin or not os.path.isfile(chemin):
+    if not cibles or len(cibles) > MAX_CIBLES_ATTRIBUTION or not chemin or not os.path.isfile(chemin):
         return {}
     try:
-        echeance = time.monotonic() + BUDGET_ATTRIBUTION_S
+        echeance = time.monotonic() + _budget()
         moi = Path(chemin).resolve()
         restantes = list(cibles)
-        for p in [moi, *sorted((moi.with_suffix("") / "subagents").glob("*.jsonl"))]:
+        for p in [moi, *sorted(moi.with_suffix("").rglob("*.jsonl"))]:
             siennes = _nommes(p, restantes, echeance)
             restantes = [c for c in restantes if c not in siennes]
             if not restantes:
                 return {}
+        racines = sorted({str(root), str(Path(root).resolve())})
         seuil = max(debut, time.time() - VIE_AUTEUR_H * 3600)
         dossier = moi.parent
         autres = [(p.stem, p) for p in dossier.glob("*.jsonl")]
-        autres += [(p.parent.parent.name, p) for p in dossier.glob("*/subagents/*.jsonl")]
+        autres += [(p.relative_to(dossier).parts[0], p) for p in dossier.glob("*/**/*.jsonl")]
         ignores = {}
         for auteur, p in autres:
-            if auteur == moi.stem or p.stat().st_mtime < seuil:
+            if auteur == moi.stem:
                 continue
-            for c in _nommes(p, [c for c in restantes if c not in ignores], echeance):
+            vu = p.stat().st_mtime
+            if vu < seuil:
+                continue
+            # L'auteur doit avoir été actif après la dernière modification du fichier.
+            candidates = [c for c in restantes if c not in ignores and vu + 1 >= cibles[c]]
+            if not candidates:
+                continue
+            depuis = min(cibles[c] for c in candidates) - FENETRE_AUTEUR_S
+            for c in _nommes(p, candidates, echeance, racines, depuis):
                 ignores[c] = auteur
             if len(ignores) == len(restantes):
                 break
@@ -427,7 +502,7 @@ def evaluer(payload, aujourd_hui=None):
         return None
     aujourd_hui = aujourd_hui or _dt.date.today().isoformat()
 
-    touches = []
+    touches, mtimes = [], {}
     for rel in _fichiers_non_commites(root):
         if _exclu(rel, exclusions):
             continue
@@ -438,7 +513,8 @@ def evaluer(payload, aujourd_hui=None):
         if mtime + 1 < debut:
             continue  # modifié avant la session : pas à cette session de le committer
         touches.append(rel)
-    ignores = _attribuer(payload, debut, touches) if touches else {}
+        mtimes[rel] = mtime
+    ignores = _attribuer(payload, debut, mtimes, root) if touches else {}
     touches = [rel for rel in touches if rel not in ignores]
     try:
         hors_depot = _travail_hors_depot(root, payload)
