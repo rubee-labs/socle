@@ -48,6 +48,12 @@ transcript) sans écrire aucun MEMORY.md du dépôt courant, le hook bloque auss
 `/documente` sur le subject qui porte le **thème** du travail (`grep -rl --include=MEMORY.md '<thème>' .`),
 pas sur le MEMORY.md du dépôt où vit le code. Un ⏭️ n'est valable qu'après cette recherche.
 
+Écriture directe interdite (0.8.3) : le hook PreToolUse `hooks/garde-memory.py` refuse tout `Write`, `Edit` ou
+redirection shell (`>`, `>>`, `tee`, `sed -i`) sur un MEMORY.md existant d'un dépôt qui a un `.forge.yaml`.
+Sans lui, ajouter une ligne et changer la date suffit à satisfaire le hook Stop, et le MEMORY.md devient un journal.
+Seul le moteur l'écrit : `/documente`, ou `forge documente patch-frontmatter` / `patch-section` pour un geste
+ponctuel. Créer un MEMORY.md neuf reste permis ; `memory_guard: false` dans le `.forge.yaml` coupe la garde.
+
 ## Activation
 
 `/forge-init` écrit `post_bloc: true` dans le `.forge.yaml` : un dépôt qui adopte SOCLE a la checklist d'office.

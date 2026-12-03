@@ -234,6 +234,7 @@ La doctrine complète du modèle est dans [`rules/subject-pool.md`](rules/subjec
 
 | Version | Date | Changement principal |
 |---|---|---|
+| 0.8.3 | 2026-12-03 | Hook PreToolUse `garde-memory.py` : un MEMORY.md existant ne s'écrit plus à la main (Write/Edit, redirection shell) ; `/subject-create` et `/subject-merge` passent par `patch-frontmatter` / `patch-section` ; exemple `participants` générique. Constat Equipstore : une mémoire personnelle de 0,5 à 155 Ko en deux mois, rallongée bloc après bloc au lieu d'être re-synthétisée. |
 | 0.8.2 | 2026-11-30 | Hook post-bloc : `forge documente finalise` compte comme un `/documente` fait (sans quoi chaque `/documente` 0.8 redéclenchait le blocage « travail hors dépôt »). |
 | 0.8.1 | 2026-11-30 | Correctifs de relecture de 0.8.0 : un conflit se lève en archivant l'ancienne décision ; paquet ambigu (blocs en double, capture sans date/type/status) refusé ; `derniere_maj` comparée à HEAD ; exécutants proposés aussi à la relance ; balises `okf-links` protégées ; capture non committée remplaçable ; erreurs internes rendues en JSON. |
 | 0.8.0 | 2026-11-30 | `/documente` en deux appels : `prepare` rend tout ce qu'il faut pour rédiger, `finalise` applique un paquet unique et committe, avec arrêts avant commit dès qu'il faut juger. `SKILL.md` ramené de 30 à 9 Ko (annexes dans `references/`). Mesure du 30/11 : 7 appels par invocation à 209 k tokens de contexte. |

@@ -105,7 +105,11 @@ Le dossier `analyses/` est créé seulement si le type a `skills.analyze` défin
 
 ### Phase 7 — Mettre à jour les linked_subjects existants
 
-Pour chaque `linked_subject` cité dans le MEMORY.md, ouvrir leur `MEMORY.md` parent et ajouter une référence inverse dans leur `linked_subjects` (lien bidirectionnel).
+Pour chaque `linked_subject` cité dans le MEMORY.md, ajouter une référence inverse dans les `linked_subjects` de son `MEMORY.md` (lien bidirectionnel), par le moteur et jamais par `Edit` (le hook `garde-memory.py` refuse l'écriture directe d'un MEMORY.md existant, 0.8.3) :
+
+```bash
+forge documente patch-frontmatter <dossier du sujet lié> --patch '{"linked_subjects": ["+<name>"]}'
+```
 
 Exemple : si `order-400` lie `supplier:simon`, alors le MEMORY.md de `supplier-simon` doit avoir `order-400` dans ses `linked_subjects`.
 

@@ -83,7 +83,7 @@ forge documente prepare <subject-path>
 ```bash
 P=$(mktemp /tmp/documente-paquet.XXXXXX) && cat > "$P" <<'EOF'
 @@@ discussion AAAA-MM-JJ-<slug>
-frontmatter: {"date": "AAAA-MM-JJ", "type": "discussion", "produced_by": "human_and_claude", "participants": ["benjamin", "claude"], "status": "open|closed", "resulting_decision": "<slug>|null"}
+frontmatter: {"date": "AAAA-MM-JJ", "type": "discussion", "produced_by": "human_and_claude", "participants": ["<prénom>", "claude"], "status": "open|closed", "resulting_decision": "<slug>|null"}
 <cheminement, alternatives, conclusion>
 @@@ decision AAAA-MM-JJ-<slug>
 frontmatter: {"date": "AAAA-MM-JJ", "type": "decision", "produced_by": "human", "decided_by": "<prénom>", "parameters": {...}, "upstream_discussions": ["<slug>"], "status": "active"}

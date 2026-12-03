@@ -111,21 +111,24 @@ merged_from:
 
 ### Phase 6 — Archiver les 2 sources
 
-Modifier `MEMORY.md` de A et B :
+Modifier `MEMORY.md` de A et B par le moteur, jamais par `Edit` (le hook `garde-memory.py` refuse l'écriture directe d'un MEMORY.md existant, 0.8.3) :
 
-- `forging_state: archived`
-- `archived_at: <YYYY-MM-DD>`
-- Ajouter dans Quick : `⚠ MERGED into <nouveau-chemin>. Cf. MEMORY.md là-bas pour la suite.`
-- Ajouter dans frontmatter : `merged_into: <nouveau-chemin>`
+```bash
+forge documente patch-frontmatter <A> --patch '{"forging_state": "archived", "archived_at": "<YYYY-MM-DD>", "merged_into": "<nouveau-chemin>"}'
+Q=$(mktemp /tmp/quick-merge.XXXXXX) && printf '%s\n' "⚠ MERGED into <nouveau-chemin>. Cf. MEMORY.md là-bas pour la suite." "<Quick actuel de A>" > "$Q"
+forge documente patch-section <A> --section '## Quick' --body-file "$Q" --touch-derniere-maj; rm -f "$Q"
+```
+
+Même chose pour B.
 
 Les fichiers events/discussions/decisions des 2 sources **restent en place** (ne pas supprimer — les fichiers d'historique sont au nouveau subject mais les originaux restent comme témoins archivés).
 
 ### Phase 7 — Rediriger les liens entrants
 
-Pour chaque subject pointant vers A ou B (recherche par grep dans `linked_subjects`), mettre à jour le lien vers le nouveau subject.
+Pour chaque subject pointant vers A ou B (recherche par grep dans `linked_subjects`), mettre à jour le lien vers le nouveau subject : `forge documente patch-frontmatter <sujet> --patch '{"linked_subjects": ["-<A-name>", "+<nouveau-name>"]}'`.
 
 ```bash
-grep -r -l "linked_subjects:.*<A-name>" /Users/bhamon/Documents/1\ -\ Boulot/Dev/Git/claude-enterprise --include="MEMORY.md"
+grep -r -l --include="MEMORY.md" "<A-name>" .
 ```
 
 Pour chaque résultat, remplacer `<A-name>` par `<nouveau-nom>` dans `linked_subjects` (en utilisant Edit). Idem pour `<B-name>`.

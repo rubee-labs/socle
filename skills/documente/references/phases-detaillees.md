@@ -91,7 +91,7 @@ Si `conflicts` non-vide → alerter Benjamin avant de poursuivre Phase D (il dé
 forge documente write-capture <subject-path> \
   --kind discussion --slug YYYY-MM-DD-<slug> \
   --body-file "$DOC_BODY" \
-  --frontmatter '{"date": "YYYY-MM-DD", "type": "discussion", "produced_by": "human_and_claude", "participants": ["benjamin", "claude"], "status": "open|closed", "resulting_decision": "<slug-or-null>"}'
+  --frontmatter '{"date": "YYYY-MM-DD", "type": "discussion", "produced_by": "human_and_claude", "participants": ["<prénom>", "claude"], "status": "open|closed", "resulting_decision": "<slug-or-null>"}'
 
 # Decision (si applicable — créer DOC_DECISION via mktemp aussi)
 DOC_DECISION=$(mktemp /tmp/documente-decision-body.XXXXXX)
