@@ -4,6 +4,8 @@ Déplacé tel quel du SKILL.md 0.7 lors du passage en 0.8.0 (/documente en deux 
 
 ## Communication en temps réel (v2.5)
 
+**Abandonné en 0.8.4 (03/12/2026)** : les lignes `▸` ne s'affichent plus, seul le récap final `✓ /documente terminé` reste (jugées « très perturbantes » par Benjamin). La suite est conservée pour l'historique.
+
 **Règle : émettre une ligne de status AVANT chaque phase**, pas après. Benjamin a besoin de voir où ça en est sans attendre la fin (sinon `/documente` est une boîte noire de 30-60s).
 
 Format strict, une seule ligne par phase :

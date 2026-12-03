@@ -234,6 +234,7 @@ La doctrine complète du modèle est dans [`rules/subject-pool.md`](rules/subjec
 
 | Version | Date | Changement principal |
 |---|---|---|
+| 0.8.4 | 2026-12-03 | `/documente` n'affiche plus les lignes d'étapes `▸ D write-capture`, `▸ J commit+push`… de `finalise`, seulement `✓ /documente terminé — <n> fichiers, <sha>` et les avertissements. Les étapes restent dans le JSON pour le débogage. Constat de Benjamin : des lignes en code apparues avec 0.8.0, sans sens pour qui lit la réponse. |
 | 0.8.3 | 2026-12-03 | Hook PreToolUse `garde-memory.py` : un MEMORY.md existant ne s'écrit plus à la main (Write/Edit, redirection shell) ; `/subject-create` et `/subject-merge` passent par `patch-frontmatter` / `patch-section` ; exemple `participants` générique. Constat Equipstore : une mémoire personnelle de 0,5 à 155 Ko en deux mois, rallongée bloc après bloc au lieu d'être re-synthétisée. |
 | 0.8.2 | 2026-11-30 | Hook post-bloc : `forge documente finalise` compte comme un `/documente` fait (sans quoi chaque `/documente` 0.8 redéclenchait le blocage « travail hors dépôt »). |
 | 0.8.1 | 2026-11-30 | Correctifs de relecture de 0.8.0 : un conflit se lève en archivant l'ancienne décision ; paquet ambigu (blocs en double, capture sans date/type/status) refusé ; `derniere_maj` comparée à HEAD ; exécutants proposés aussi à la relance ; balises `okf-links` protégées ; capture non committée remplaçable ; erreurs internes rendues en JSON. |

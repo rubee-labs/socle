@@ -114,7 +114,7 @@ Chaque bloc est facultatif ; un bloc s'ouvre sur une ligne `@@@ <type>` en colon
 
 ### Après finalise
 
-- Afficher telles quelles les lignes `etapes` (`▸ …`), puis `✓ /documente terminé — <n> fichiers, <sha court>` (`noop` : « rien à re-synthétiser »).
+- Afficher une seule ligne : `✓ /documente terminé — <n> fichiers, <sha court>` (`noop` : « rien à re-synthétiser »). Ne pas afficher les lignes `etapes` (`▸ …`) : elles servent au débogage, pas à l'utilisateur.
 - `avertissements` : les lister avec `⚠️` (MADR manquant, lien non résolu, type à enrichir, borne encore dépassée, push en échec).
 - `candidats` (skills, agents, configs au-dessus du subject) : juger lesquels la décision touche et **proposer** les modifications, sans les faire.
 - Suggérer, sans rien lancer, `/skillify` si un workflow répété mérite un skill, `/cross-modal-review` si la synthèse va servir de référence durable.

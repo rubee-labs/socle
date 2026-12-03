@@ -25,3 +25,10 @@ def test_annexes_presentes_et_citees():
     noyau = SKILL.read_text(encoding="utf-8")
     for a in ("phases-detaillees.md", "criteres-evaluation.md", "exemples.md"):
         assert (SKILL.parent / "references" / a).is_file() and f"references/{a}" in noyau
+
+
+def test_etapes_de_finalise_non_affichees():
+    """0.8.4 : les lignes `▸` de `finalise` restent dans le JSON mais ne s'affichent plus (Benjamin, 03/12 : « très perturbant »)."""
+    noyau = SKILL.read_text(encoding="utf-8")
+    assert "Afficher telles quelles les lignes `etapes`" not in noyau
+    assert "Ne pas afficher les lignes `etapes`" in noyau
