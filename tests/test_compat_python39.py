@@ -78,6 +78,8 @@ class TestCompatPython39(unittest.TestCase):
         self.assertEqual(fautifs, [], "`X | Y` dans une annotation sans "
                          "`from __future__ import annotations` : TypeError au chargement sous Python 3.9")
 
+    @unittest.skipIf(sys.version_info < (3, 12), "positions de l'AST exactes dans les f-strings à partir de 3.12 ; "
+                     "avant, l'analyseur refuse déjà l'antislash et test_chaque_script_se_charge_sous_python_39 le voit")
     def test_pas_d_antislash_dans_une_expression_de_f_string(self):
         fautifs = []
         for script in SCRIPTS:
