@@ -65,6 +65,19 @@ class TestScaffold(unittest.TestCase):
         self.assertIn("verify webhook", fixture)
         self.assertIn("check tunnel", fixture)
 
+    def test_scaffold_triggers_un_par_ligne_dans_l_entete(self):
+        """08/12/2026 : l'en-tête portait « triggers:\\n  - … », un antislash-n littéral sur une seule ligne."""
+        result, _ = run_engine(
+            "scaffold", "point-du-matin",
+            "--description", "Prépare le point du matin à partir des mails et des commandes de la veille.",
+            "--triggers", "point du matin,tri des mails",
+            env={"CLAUDE_FORGE_PROJECT_DIR": str(self.tmpdir)},
+        )
+        self.assertTrue(result["ok"])
+        entete = (self.tmpdir / "skills" / "point-du-matin" / "SKILL.md").read_text(encoding="utf-8").split("---")[1]
+        self.assertIn("\ntriggers:\n  - point du matin\n  - tri des mails\n", entete)
+        self.assertNotIn("\\n", entete)
+
     def test_scaffold_refuses_existing(self):
         skill_dir = self.tmpdir / "skills" / "existing-skill"
         skill_dir.mkdir()

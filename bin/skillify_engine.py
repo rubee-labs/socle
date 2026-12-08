@@ -90,6 +90,8 @@ def _make_skill_md(name, description, triggers, visibility="entreprise", source_
     # D10 (2026-09-14) : provenance skill → subjects. Liste vide si le skill
     # ne naît d'aucun subject — le check `provenance_declared` (hygiène) le signale.
     sources = ", ".join(source_subjects) if source_subjects else ""
+    # Calculé hors du f-string : un antislash dans une expression de f-string est refusé avant Python 3.12.
+    triggers_line = ("triggers:\n  " + triggers_block) if triggers_block else ""
     return f"""---
 name: {name}
 description: >-
@@ -103,7 +105,7 @@ effort: medium
 outils_requis: []
 securite_externe: false
 source_subjects: [{sources}]
-{f"triggers:\\n  {triggers_block}" if triggers_block else ""}
+{triggers_line}
 ---
 
 # {name}

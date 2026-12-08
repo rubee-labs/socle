@@ -33,6 +33,9 @@ au prochain /documente. Les champs frontmatter conviction,
 stress_tests_passed, compiled_artifacts sont deprecated et ignores.
 """
 
+# Python 3.9 (Mac neuf) : les annotations `str | None` ne sont plus evaluees au chargement.
+from __future__ import annotations
+
 import argparse
 import json
 import os
