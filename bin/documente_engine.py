@@ -1155,6 +1155,8 @@ def _ecrire_faits(p, blocs, ecrits, deja, avert):
         if actuel and actuel["cle"] == str(b["frontmatter"]["cle"]) \
                 and actuel["valeur"] == str(b["frontmatter"]["valeur"]):
             deja.append(("fait", _rel(cible)))  # relance après un arrêt : le fait est déjà là, marques comprises
+            if not _suivi(cible):
+                bilan["ecrits"].append(_rel(cible))  # pas encore committé : ce commit l'écrit
             continue
         cible.parent.mkdir(parents=True, exist_ok=True)
         cible.write_text(texte, encoding="utf-8")
@@ -1175,11 +1177,15 @@ def _ecrire_faits(p, blocs, ecrits, deja, avert):
                 ecrits.append(_rel(chemin))
         bilan["marques"].append({"ancien": ancien["slug"], "remplace_par": nouveau["slug"], "cle": ancien["cle"]})
     # Committés avec la régénération : les faits nouveaux (écrits à la main compris) et les fichiers marqués, y
-    # compris ceux d'un passage précédent arrêté avant son commit (la marque est déjà posée, pas le commit).
+    # compris ceux d'un passage précédent arrêté avant son commit (la marque est déjà posée, pas le commit) : la
+    # sortie les déclare comme les marques de ce passage, puisque c'est ce commit qui les porte.
+    notees = {m["ancien"] for m in bilan["marques"]}
     for f in faits_lib.lire_faits(p):
-        if (f["slug"] in nouveaux or f["remplace_par"] in nouveaux) and _differe_de_head(f["fichier"]) \
-                and _rel(f["fichier"]) not in ecrits:
-            ecrits.append(_rel(f["fichier"]))
+        if (f["slug"] in nouveaux or f["remplace_par"] in nouveaux) and _differe_de_head(f["fichier"]):
+            if _rel(f["fichier"]) not in ecrits:
+                ecrits.append(_rel(f["fichier"]))
+            if f["remplace_par"] in nouveaux and f["slug"] not in notees:
+                bilan["marques"].append({"ancien": f["slug"], "remplace_par": f["remplace_par"], "cle": f["cle"]})
     bilan["contradictions"] = contra
     avert += av
     for c in contra:

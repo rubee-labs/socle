@@ -218,6 +218,16 @@ def test_fait_remplace_encore_cite_arrete_sans_commit_puis_relance(projet, tmp_p
     assert "remplace_par: 2027-01-01-iban" in _git(projet, "show", f"HEAD:{SUJET}/events/2026-12-01-iban.md")
 
 
+def test_relance_apres_arret_declare_les_marques_qu_elle_committe(projet, tmp_path):
+    # 0.9.1 : la marque posée avant l'arrêt n'est committée qu'à la relance ; la sortie de la relance la déclare.
+    r = engine(projet, "finalise", SUJET, "--paquet", paquet(tmp_path, bloc_fait(), MESSAGE))
+    assert r["statut"] == "arret" and r["faits"]["marques"]
+    r = engine(projet, "finalise", SUJET, "--paquet", paquet(tmp_path, bloc_fait(), QUICK_PROPRE, MESSAGE))
+    assert r["statut"] == "commite", r
+    assert r["faits"]["marques"] == [{"ancien": "2026-12-01-iban", "remplace_par": "2027-01-01-iban", "cle": "iban"}]
+    assert r["faits"]["ecrits"] == [f"{SUJET}/events/2027-01-01-iban.md"]
+
+
 def test_fait_ecrit_a_la_main_est_marque_par_documente(projet, tmp_path):
     _fait_fichier(projet / SUJET, "2027-01-02-iban", "2027-01-02", NOUVEAU)
     r = engine(projet, "finalise", SUJET, "--paquet", paquet(tmp_path, QUICK_PROPRE, MESSAGE))
