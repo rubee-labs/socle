@@ -52,6 +52,8 @@ Après une décision ou une discussion aboutie ; après qu'un flux a ajouté un 
 - **Idempotent** : sans nouvel input, aucune section n'est réécrite ; `finalise` rend `noop`.
 - **Commit atomique** : `finalise` committe en un seul commit tout ce qu'il a écrit (captures, MEMORY.md, rapports, sujets liés, `--paths-en-plus`).
 - **Propagation = proposition** : les exécutants impactés (`candidats`) sont proposés à l'utilisateur, jamais modifiés sans validation.
+- **Faits (0.9.0)** : un fait nouveau (un IBAN, un contact, un délai) va dans un bloc `@@@ fait <slug>`, jamais dans une section seule. `finalise` l'écrit dans `events/` et marque « remplacé par » le fait qu'il remplace. Dans les sections, ne citer que les faits en vigueur (`prepare.faits.en_vigueur`) ; `## Faits en vigueur` est écrite par `finalise`, jamais par le paquet.
+- **Verrou (0.9.0)** : `finalise` tient seul le verrou de régénération du MEMORY.md (bureau dans un passage, clone ailleurs) ; rien à faire, sauf relancer après un arrêt `verrou`.
 - **Paquet unique par invocation** : `mktemp` (suffixe `XXXXXX` en fin de nom, syntaxe BSD), sinon deux `/documente` parallèles s'écrasent.
 
 ## Workflow
@@ -64,6 +66,7 @@ forge documente prepare <subject-path>
 
 - `needs_creation` ou `needs_conversion` : type = `prepare.type`, sinon le plus juste parmi `known_types` ; nom = `default_name` ou `name_pattern`. Puis `forge documente convert <path> --type <type> [--name <nom>]` (ou `/subject-create` si le type a un `TEMPLATE.md` et que le dossier est neuf), et refaire `prepare`.
 - `is_subject` : la sortie contient `forge_result` (état, events, décisions et discussions actives), `edges`, `memoire` (taille, `over`, titres datés), `sections` (texte actuel du MEMORY.md) et `cascade_quick` (Quick actuel de chaque sujet lié). Rien d'autre à lire.
+- Sujet qui a des faits : `faits` (`en_vigueur`, `remplaces`, `contradictions`, `cites_dans_memory` : valeurs remplacées encore citées, à réécrire).
 
 ### Rédiger (Claude)
 
@@ -94,6 +97,9 @@ frontmatter: {"date": "AAAA-MM-JJ", "type": "decision", "produced_by": "human", 
 <nouveau Quick>
 @@@ rapport AAAA-MM-JJ-<slug>
 <contenu recopié tel quel>
+@@@ fait AAAA-MM-JJ-<slug>
+frontmatter: {"date": "AAAA-MM-JJ", "cle": "iban", "valeur": "<valeur sur une ligne>", "source": "<d'où il vient>"}
+<une ligne de contexte>
 @@@ frontmatter
 {"active_decisions": ["-<slug archivé>"]}
 @@@ message
@@ -109,6 +115,8 @@ Chaque bloc est facultatif ; un bloc s'ouvre sur une ligne `@@@ <type>` en colon
 - **`conflits`** : la décision contredit une décision active (`arret.detail`). Montrer le conflit à l'utilisateur : archiver l'ancienne (`Edit` de son fichier, bloc `frontmatter` avec `-<slug>`, chemin passé en `--paths-en-plus`), modifier la nouvelle, ou annuler. Puis relancer.
 - **`borne`** : faire la F.3 et relancer avec le **paquet complet**, plus le `## Détails` réduit et les `rapport`. Les captures déjà écrites et identiques sont sautées, puis committées.
 - **`quick_lies_manquants`** : ajouter les blocs `quick-lie` des chemins listés et relancer avec le paquet complet.
+- **`fait_remplace_cite`** : une section cite encore la valeur d'un fait remplacé (`arret.detail` : le fait, sa valeur, les sections). Réécrire ces sections sans elle et relancer avec le paquet complet.
+- **`verrou`** : un autre agent régénère ce MEMORY.md (ou la porte du bureau ne répond pas). Relancer `finalise` plus tard, paquet inchangé. **`synchro`** : la remise à jour de l'origine sous le verrou a échoué (conflit) ; la régler, puis relancer.
 - `ok: false` avec `paquet_invalide`, `okf_links` ou `exists` (slug déjà committé avec un autre contenu) : rien n'est écrit ; corriger le paquet (nouveau slug pour `exists`). Une capture non committée d'un passage précédent est simplement remplacée.
 - `ok: false` avec `erreur_interne` ou une erreur git : l'état peut être partiel ; lire l'erreur, corriger, relancer le paquet complet.
 
@@ -116,6 +124,7 @@ Chaque bloc est facultatif ; un bloc s'ouvre sur une ligne `@@@ <type>` en colon
 
 - Afficher une seule ligne : `✓ /documente terminé — <n> fichiers, <sha court>` (`noop` : « rien à re-synthétiser »). Ne pas afficher les lignes `etapes` (`▸ …`) : elles servent au débogage, pas à l'utilisateur.
 - `avertissements` : les lister avec `⚠️` (MADR manquant, lien non résolu, type à enrichir, borne encore dépassée, push en échec).
+- `faits.contradictions` : un fait nouveau contredit un fait en vigueur plus récent, rien n'est marqué. Le dire, et l'écrire dans la trace du passage (agent autonome) : c'est un conflit à trancher par qui connaît la source.
 - `candidats` (skills, agents, configs au-dessus du subject) : juger lesquels la décision touche et **proposer** les modifications, sans les faire.
 - Suggérer, sans rien lancer, `/skillify` si un workflow répété mérite un skill, `/cross-modal-review` si la synthèse va servir de référence durable.
 

@@ -153,6 +153,7 @@ def _contexte_redaction(subject, caps):
     mem = cmd_check_memory(argparse.Namespace(path=str(subject)))
     ctx["memoire"] = {k: v for k, v in mem.items() if k not in ("ok", "version")}
     ctx["sections"] = _sections_texte(subject / "MEMORY.md")
+    ctx.update(_faits_pour_redaction(subject))
     for c in (ctx["forge_result"] or {}).get("cascade") or []:
         if not c.get("subject_path"):
             continue
@@ -163,6 +164,27 @@ def _contexte_redaction(subject, caps):
                 "quick": next((v for k, v in _sections_texte(chemin / "MEMORY.md").items() if "Quick" in k), ""),
             })
     return ctx
+
+
+def _faits_pour_redaction(subject):
+    """0.9.0 : les faits du sujet (events/ de type fait), pour ne citer que ceux qui sont en vigueur.
+
+    Rien pour un sujet sans fait : sa sortie de prepare ne change pas.
+    """
+    import faits_lib
+
+    faits = faits_lib.lire_faits(subject)
+    if not faits:
+        return {}
+    return {"faits": {
+        "en_vigueur": [faits_lib.pour_json(f) for f in faits_lib.en_vigueur(faits)],
+        "remplaces": [faits_lib.pour_json(f) for f in faits if f["remplace_par"]],
+        "contradictions": faits_lib.contradictions(faits),
+        "cites_dans_memory": faits_lib.cites((subject / "MEMORY.md").read_text(encoding="utf-8"), faits),
+        "consigne": ("Ne citer dans les sections que des faits en vigueur ; un fait remplacé ne se cite jamais. "
+                     "La section « ## Faits en vigueur » est écrite par finalise. Un fait nouveau va dans un bloc "
+                     "« @@@ fait <slug> » : finalise marque celui qu'il remplace."),
+    }}
 
 
 def _abs(chemin):
@@ -839,7 +861,37 @@ def _differe_de_head(chemin):
 
 
 def cmd_finalise(args):
-    """Enveloppe : toute erreur imprévue rend un JSON (contrat des commandes), jamais une trace."""
+    """Enveloppe : verrou de régénération du MEMORY.md (0.9.0), puis toute erreur imprévue rend un JSON
+    (contrat des commandes), jamais une trace.
+
+    Un seul /documente à la fois régénère un MEMORY.md : verrou du bureau quand SOCLE_VERROU_MCP est posé (passage
+    d'un poste), flock du clone sinon (verrou_lib). Verrou non obtenu : arrêt « verrou », rien n'est écrit.
+    """
+    from verrou_lib import VerrouRefuse, se_remettre_a_jour, verrou
+
+    p = Path(args.path)
+    if not p.is_absolute():
+        p = get_project_dir() / args.path
+    vide = {"etapes": [], "avertissements": [], "candidats": [], "fichiers": [], "sha": None}
+    try:
+        with verrou(p) as info:
+            if info["mode"] == "bureau" and args.push:
+                erreur = se_remettre_a_jour(p)
+                if erreur:
+                    r = _ok(statut="arret", arret={"raison": "synchro", "detail": erreur}, **vide)
+                else:
+                    r = _finalise_sous_verrou(args)
+            else:
+                r = _finalise_sous_verrou(args)
+    except VerrouRefuse as e:
+        return _ok(statut="arret", arret={"raison": "verrou", "detail": str(e)}, **vide)
+    if isinstance(r, dict):
+        r["verrou"] = {k: info.get(k) for k in ("mode", "sujet", "attendu", "tenu_par", "liberation")
+                       if info.get(k) is not None}
+    return r
+
+
+def _finalise_sous_verrou(args):
     try:
         return _finalise(args)
     except Exception as e:  # noqa: BLE001
@@ -889,6 +941,21 @@ def _finalise(args):
         cible = p / "rapports" / f"{r['slug']}.md"
         if cible.exists() and cible.read_text(encoding="utf-8") != r["body"].rstrip("\n") + "\n" and _suivi(cible):
             return _err(f"file already exists: {cible}", code="exists")
+    import faits_lib
+    if faits_lib.SECTION in paquet["sections"]:
+        return _err(f"{faits_lib.SECTION} est écrite par finalise à partir de events/ : l'ôter du paquet",
+                    code="paquet_invalide")
+    for f in paquet["faits"]:
+        try:
+            faits_lib.valider(f["slug"], f["frontmatter"])
+        except faits_lib.FaitInvalide as e:
+            return _err(str(e), code="paquet_invalide")
+        cible = p / "events" / f"{f['slug']}.md"
+        if cible.exists() and _suivi(cible):
+            deja_la = faits_lib.lire_fait(cible)
+            if not deja_la or deja_la["cle"] != str(f["frontmatter"]["cle"]) \
+                    or deja_la["valeur"] != str(f["frontmatter"]["valeur"]):
+                return _err(f"file already exists: {cible}", code="exists")
     actuelles = _sections_texte(md)
     for titre, corps in paquet["sections"].items():
         if any(actuelles.get(titre, "").count(b) != corps.count(b) for b in OKF):
@@ -931,6 +998,12 @@ def _finalise(args):
     if nouvelles:
         etapes.append("▸ D write-capture  (" + " + ".join(f"1 {k}" for k, _ in nouvelles) + ")")
 
+    # 3 bis (0.9.0). Faits : écrits dans events/, puis marque « remplacé par » sur ceux qu'ils remplacent.
+    bilan_faits = _ecrire_faits(p, paquet["faits"], ecrits, deja, avert)
+    if bilan_faits["ecrits"] or bilan_faits["marques"]:
+        etapes.append(f"▸ D bis faits  ({len(bilan_faits['ecrits'])} écrit(s), {len(bilan_faits['marques'])} "
+                      f"remplacé(s), {len(bilan_faits['contradictions'])} contradiction(s))")
+
     # 4. Sections et rapports.
     for titre, corps in paquet["sections"].items():
         _patch_section_si_change(md, titre, corps)
@@ -944,6 +1017,19 @@ def _finalise(args):
             ecrits.append(_rel(cible))
     if paquet["sections"]:
         etapes.append(f"▸ F quick+détails  ({len(paquet['sections'])} section(s))")
+    faits = faits_lib.lire_faits(p)
+    if faits and _ecrire_section_faits(md, faits_lib.section(faits)):
+        etapes.append("▸ F bis faits en vigueur")
+    cites = faits_lib.cites(md.read_text(encoding="utf-8"), faits) if faits else []
+    if cites:
+        par_section = _sections_texte(md)
+        detail = [dict(c, sections=[t for t, corps in par_section.items()
+                                    if faits_lib.normaliser(c["valeur"]) in faits_lib.normaliser(corps)])
+                  for c in cites]
+        etapes.append(f"▸ F ter faits remplacés encore cités  ({len(cites)})")
+        r = arret("fait_remplace_cite", detail)
+        r["faits"] = bilan_faits
+        return r
 
     # 5. Borne : MEMORY.md trop gros ou titres datés, sauf si Claude a déjà fourni le ## Détails.
     mem = cmd_check_memory(_ns(path=str(p)))
@@ -1023,16 +1109,105 @@ def _finalise(args):
             avert.append(f"push en échec, commit local gardé : {c.get('error')}")
             etapes.append(f"▸ J commit  ({str(c.get('commit_sha'))[:7]}, push en échec)")
             return _ok(statut="commite", arret=None, etapes=etapes, avertissements=avert, candidats=candidats,
-                       fichiers=chemins, sha=c.get("commit_sha"))
+                       fichiers=chemins, sha=c.get("commit_sha"), **_sortie_faits(bilan_faits))
         return _err(c.get("error"), code=c.get("code", "commit_failed"))
     if c.get("noop"):
         return _ok(statut="noop", arret=None, etapes=etapes, avertissements=avert, candidats=candidats,
-                   fichiers=[], sha=None)
+                   fichiers=[], sha=None, **_sortie_faits(bilan_faits))
     etapes.append(("▸ J commit+push" if c.get("pushed") else "▸ J commit")
                   + f"  ({len(c.get('paths') or [])} fichier(s), {str(c.get('commit_sha'))[:7]}"
                   + (", poussé)" if c.get("pushed") else ")"))
     return _ok(statut="commite", arret=None, etapes=etapes, avertissements=avert, candidats=candidats,
-               fichiers=c.get("paths") or chemins, sha=c.get("commit_sha"))
+               fichiers=c.get("paths") or chemins, sha=c.get("commit_sha"), **_sortie_faits(bilan_faits))
+
+
+def _sortie_faits(bilan):
+    """Le bilan des faits dans la sortie de finalise, seulement s'il s'est passé quelque chose (0.9.0)."""
+    return {"faits": bilan} if any(bilan.values()) else {}
+
+
+def _nouveaux_faits_du_dossier(p):
+    """Slugs des faits de events/ absents de HEAD : écrits à la main par l'agent depuis le dernier commit."""
+    import faits_lib
+
+    out = []
+    for f in faits_lib.lire_faits(p):
+        r = _git_projet("cat-file", "-e", f"HEAD:./{_rel(f['fichier'])}")  # ./ : relatif au dossier projet
+        if r.returncode != 0:
+            out.append(f["slug"])
+    return out
+
+
+def _ecrire_faits(p, blocs, ecrits, deja, avert):
+    """Écrit les faits du paquet, puis marque ce que les faits nouveaux remplacent (faits_lib.a_marquer).
+
+    Faits nouveaux : ceux du paquet, et ceux de events/ qui ne sont pas encore committés. Une contradiction que
+    la règle ne tranche pas (nouveau fait daté avant celui qui est en vigueur) n'est pas marquée : elle est rendue
+    dans la sortie et dans les avertissements, pour la trace de l'agent.
+    """
+    import faits_lib
+
+    bilan = {"ecrits": [], "marques": [], "contradictions": []}
+    for b in blocs:
+        cible = p / "events" / f"{b['slug']}.md"
+        texte = faits_lib.contenu(b["frontmatter"], b["body"])
+        actuel = faits_lib.lire_fait(cible) if cible.exists() else None
+        if actuel and actuel["cle"] == str(b["frontmatter"]["cle"]) \
+                and actuel["valeur"] == str(b["frontmatter"]["valeur"]):
+            deja.append(("fait", _rel(cible)))  # relance après un arrêt : le fait est déjà là, marques comprises
+            continue
+        cible.parent.mkdir(parents=True, exist_ok=True)
+        cible.write_text(texte, encoding="utf-8")
+        ecrits.append(_rel(cible))
+        bilan["ecrits"].append(_rel(cible))
+        if not b["frontmatter"].get("source"):
+            avert.append(f"fait {b['slug']} sans source : d'où vient-il ? (un fait garde sa source et sa date)")
+    nouveaux = _nouveaux_faits_du_dossier(p)  # ceux du paquet compris ; un fait déjà committé n'est pas nouveau
+    if not nouveaux:
+        return bilan
+    faits = faits_lib.lire_faits(p)
+    marques, contra, av = faits_lib.a_marquer(faits, nouveaux)
+    jour = _dt.date.today().isoformat()
+    for ancien, nouveau in marques:
+        faits_lib.marquer(ancien, nouveau, jour)
+        for chemin in (ancien["fichier"], nouveau["fichier"]):
+            if _rel(chemin) not in ecrits:
+                ecrits.append(_rel(chemin))
+        bilan["marques"].append({"ancien": ancien["slug"], "remplace_par": nouveau["slug"], "cle": ancien["cle"]})
+    # Committés avec la régénération : les faits nouveaux (écrits à la main compris) et les fichiers marqués, y
+    # compris ceux d'un passage précédent arrêté avant son commit (la marque est déjà posée, pas le commit).
+    for f in faits_lib.lire_faits(p):
+        if (f["slug"] in nouveaux or f["remplace_par"] in nouveaux) and _differe_de_head(f["fichier"]) \
+                and _rel(f["fichier"]) not in ecrits:
+            ecrits.append(_rel(f["fichier"]))
+    bilan["contradictions"] = contra
+    avert += av
+    for c in contra:
+        avert.append(f"contradiction non tranchée sur « {c['cle']} » : {c['nouveau']['slug']} contre "
+                     f"{c['en_vigueur']['slug']} ({c['raison']}) — à noter dans la trace du passage")
+    return bilan
+
+
+def _ecrire_section_faits(md, corps):
+    """Écrit « ## Faits en vigueur » (après ## Quick quand elle est neuve) ; rend True si le fichier change."""
+    import faits_lib
+
+    if faits_lib.SECTION in _sections_texte(md):
+        return _patch_section_si_change(md, faits_lib.SECTION, corps)
+    if not corps:
+        return False
+    contenu = md.read_text(encoding="utf-8")
+    fm, body = _split_fm(contenu)
+    bloc = f"{faits_lib.SECTION}\n\n{corps.strip()}\n\n"
+    quick = next(((s, e) for t, s, e in _sections(body) if re.match(r"^## (⚡ )?Quick", t)), None)
+    if quick is None:
+        body = body.rstrip("\n") + "\n\n" + bloc
+    else:
+        fin = quick[1]
+        avant = body[:fin].rstrip("\n") + "\n\n"
+        body = avant + bloc + body[fin:].lstrip("\n")
+    md.write_text(fm + body.rstrip("\n") + "\n", encoding="utf-8")
+    return True
 
 
 def cmd_convert(args):

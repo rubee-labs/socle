@@ -91,6 +91,8 @@ Corps, dans cet ordre :
 5. `## Détails` : facultatif, borné, sans sous-sections datées.
 6. `## Liens` : seulement si le type a `links`.
 
+Un sujet qui a des faits (voir plus bas) a aussi `## Faits en vigueur`, juste après `## Quick`, écrite par `finalise` à partir de `events/`.
+
 La mémoire est **bornée** : au-delà du plafond, ou si un journal daté s'y est glissé, `/documente` remplace les recopies de décisions par des pointeurs et déplace le reste, à l'identique, dans `rapports/`.
 
 ### Discussions et décisions
@@ -101,6 +103,22 @@ Une discussion (`discussions/AAAA-MM-JJ-<slug>.md`) garde le cheminement. Une d�
 - `confirmation` : la preuve qu'elle est appliquée et son échéance. Passé l'échéance sans verdict, le scanner lève l'alerte `decision_echue`.
 
 L'en-tête des deux fichiers est écrit par Python, jamais à la main.
+
+### Faits et marque « remplacé par » (0.9.0)
+
+Un fait est un fichier `events/AAAA-MM-JJ-<slug>.md` de type `fait` : `date`, `cle` (ce dont il parle : `iban`, `contact`), `valeur` (toujours entre guillemets), `source`. Un fait n'est jamais réécrit : quand un nouveau fait de même `cle` et de valeur différente arrive, `/documente` marque l'ancien `remplace_par: <nouveau>` (avec `remplace_le`) sans le supprimer, et le nouveau `remplace: [<ancien>]`. Règles :
+
+- le nouveau fait remplace celui qui est en vigueur s'il est daté du même jour ou après ; `remplace` explicite dans son en-tête désigne lui-même ce qu'il remplace ;
+- daté avant celui qui est en vigueur, il ne remplace rien : c'est une contradiction que l'agent ne sait pas trancher. `finalise` la rend (`faits.contradictions`, et un avertissement à reporter dans la trace du passage), et les deux faits restent en vigueur ;
+- `MEMORY.md` ne reprend que les faits en vigueur : `finalise` écrit `## Faits en vigueur`, et s'arrête (`fait_remplace_cite`, rien n'est committé) tant qu'une section cite encore la valeur d'un fait remplacé ;
+- un passage qui a besoin d'un fait le lit par `forge fait lire <sujet> <cle>` (la valeur en vigueur, ou un refus si deux faits se contredisent), jamais par `grep`, qui trouve aussi les faits remplacés ;
+- `forge fait contradictions <racine>` compte les faits contradictoires restés sans marque (le chien de garde du bureau des agents le lit).
+
+Un fait s'écrit dans le paquet de `/documente` (bloc `@@@ fait <slug>`), ou à la main dans `events/` avant un `/documente` : tout fait pas encore committé est traité comme nouveau.
+
+### Un seul `/documente` à la fois par MEMORY.md (0.9.0)
+
+`finalise` prend un verrou avant sa première écriture et le rend après son commit. Dans un passage du bureau des agents (`SOCLE_VERROU_MCP` pointe vers le `mcp.json` du passage), le verrou est demandé à la porte du bureau (`memoire__verrouiller`, `memoire__liberer`) pour le sujet `<dépôt>:<chemin>`, commun à tous les clones ; sous ce verrou, `finalise --push` se remet d'abord à jour de l'origine (`git pull --rebase --autostash`). Ailleurs (sessions de Benjamin et des salariés), c'est un `flock` dans le dossier git du clone. Un verrou tenu fait attendre au plus `SOCLE_VERROU_ATTENTE_S` secondes (180), puis arrête `finalise` (`verrou`) sans rien écrire.
 
 ### État et historique
 
@@ -151,6 +169,7 @@ Les skills délèguent toute la mécanique à `forge`, qui répond en JSON (`{"o
 |---|---|
 | `forge init` | Écrit le `.forge.yaml` et crée `subjects/` + `types/` (`--no-post-bloc`, `--force`). |
 | `forge documente <cmd>` | Moteur de `/documente` : `prepare`, `finalise` (0.8.0 : applique le paquet rédigé par Claude et committe, s'arrête avant commit sur un conflit, une borne ou un Quick lié manquant), `convert`, `write-capture`, `check-memory`, `patch-section`, `patch-frontmatter`, `cascade-last-event`, `scan-impacted`, `commit-atomic`… |
+| `forge fait <cmd>` | Faits d'un sujet (0.9.0) : `lire <sujet> <cle>` (la valeur en vigueur), `liste <sujet> [--tous]`, `contradictions <racine>…` (faits contradictoires restés sans marque). |
 | `forge migrate --dry-run` | Liste les `MEMORY.md` encore à l'ancien format et le type que chacun recevrait. N'écrit rien. |
 | `forge engine <dossier>` | Calcule l'état d'un subject (événements, décisions, propagation). |
 | `forge scanner` | Régénère `SUBJECTS-INDEX.md` et `SUBJECT-POOL-METRICS.md`, et lève les alertes : `stagnation`, `decision_echue`, `duplicate_name`, `unknown_type`, `merger_candidate`. `--status` affiche seulement le compteur, sans rien écrire. |
@@ -234,6 +253,7 @@ La doctrine complète du modèle est dans [`rules/subject-pool.md`](rules/subjec
 
 | Version | Date | Changement principal |
 |---|---|---|
+| 0.9.0 | 2027-01-01 | Fait remplacé (brique 13 du bureau des agents, SI-200) : un fait (`events/` de type `fait` : `cle`, `valeur`, `source`) marque l'ancien de même clé « remplacé par » sans le supprimer ; `MEMORY.md` ne reprend que les faits en vigueur (`## Faits en vigueur` écrite par `finalise`, arrêt `fait_remplace_cite`) ; contradiction non tranchée rendue pour la trace ; `forge fait lire` et `forge fait contradictions`. Un seul `/documente` à la fois par MEMORY.md : verrou du bureau dans un passage (`SOCLE_VERROU_MCP`), `flock` du clone ailleurs. Un sujet sans fait se régénère comme avant. Test `tests/test_faits_et_verrou.py`, aussi sous Python 3.9. |
 | 0.8.5 | 2026-12-08 | Compatible Python 3.9, le Python fourni par Apple sur un Mac neuf : `/documente` plantait à `finalise` (`str \| None` évalué au chargement de `forge_engine`) et `/skillify` ne se chargeait pas (antislash dans un f-string) ; l'en-tête produit par `/skillify --triggers` met enfin un déclencheur par ligne. Test `tests/test_compat_python39.py`. |
 | 0.8.4 | 2026-12-03 | `/documente` n'affiche plus les lignes d'étapes `▸ D write-capture`, `▸ J commit+push`… de `finalise`, seulement `✓ /documente terminé — <n> fichiers, <sha>` et les avertissements. Les étapes restent dans le JSON pour le débogage. Constat de Benjamin : des lignes en code apparues avec 0.8.0, sans sens pour qui lit la réponse. |
 | 0.8.3 | 2026-12-03 | Hook PreToolUse `garde-memory.py` : un MEMORY.md existant ne s'écrit plus à la main (Write/Edit, redirection shell) ; `/subject-create` et `/subject-merge` passent par `patch-frontmatter` / `patch-section` ; exemple `participants` générique. Constat Equipstore : une mémoire personnelle de 0,5 à 155 Ko en deux mois, rallongée bloc après bloc au lieu d'être re-synthétisée. |

@@ -110,12 +110,17 @@ def _summarize_event_file(file_path: Path) -> dict:
     date = fm.get("date") or _entry_date_from_filename(file_path.name)
     if date:
         date = str(date)[:10]
-    return {
+    out = {
         "date": date,
         "type": fm.get("type"),
         "filename": file_path.name,
         "first_line": _read_first_content_line(file_path),
     }
+    # 0.9.0 : un fait remplacé le dit dans le résumé, pour que la synthèse ne le reprenne pas.
+    if fm.get("type") == "fait":
+        out["cle"] = fm.get("cle")
+        out["remplace_par"] = fm.get("remplace_par") or None
+    return out
 
 
 def _summarize_decision_file(file_path: Path) -> dict:

@@ -62,6 +62,10 @@ case "$1" in
     shift
     exec python3 "$BIN_DIR/okf_sync_engine.py" "$@"
     ;;
+  fait)
+    shift
+    exec python3 "$BIN_DIR/fait_engine.py" "$@"
+    ;;
   --version|-v)
     cat "$ROOT_DIR/VERSION"
     ;;
@@ -72,6 +76,7 @@ forge — socle CLI
 Sous-commandes :
   init [--output-dir X] [...]     Initialise le pool dans ce repo (.forge.yaml + subjects/ + types/)
   documente <subcommand> [args]   Engine /documente (prepare, infer-type, write-capture, ...)
+  fait <lire|liste|contradictions> Faits d'un sujet : valeur en vigueur, faits contradictoires sans marque
   migrate --dry-run               Liste les MEMORY.md à l'ancien format et leur type (n'écrit rien)
   engine <subject-path>           État d'un subject : événements, décisions, propagation
   scanner [args]                  Régénérateur des index globaux (SUBJECTS-INDEX, METRICS)

@@ -14,6 +14,8 @@ suivant. Une ligne `@@@ ` suivie d'un type inconnu est une erreur, jamais un cor
     @@@ section ## <Titre>       corps de la section
     @@@ quick-lie <chemin>       nouveau ## Quick du sujet lié
     @@@ rapport <slug>           contenu recopié tel quel dans rapports/ (F.3)
+    @@@ fait <slug>              puis `frontmatter: {json}` (date, cle, valeur, source), puis le corps :
+                                 un fait daté, écrit dans events/<slug>.md (0.9.0)
     @@@ frontmatter              objet JSON au format de patch-frontmatter
     @@@ message                  message de commit
 
@@ -21,7 +23,7 @@ Python 3 stdlib uniquement.
 """
 import json
 
-TYPES = ("discussion", "decision", "section", "quick-lie", "rapport", "frontmatter", "message")
+TYPES = ("discussion", "decision", "section", "quick-lie", "rapport", "fait", "frontmatter", "message")
 
 
 class PaquetInvalide(ValueError):
@@ -64,9 +66,26 @@ def _capture(typ, slug, lignes):
     return {"slug": slug, "frontmatter": fm, "body": "\n".join(lignes[1:]).strip("\n")}
 
 
+def _fait(slug, lignes):
+    """Un fait : pas de status, mais date, cle et valeur (contrôlés par faits_lib.valider)."""
+    if not slug:
+        raise PaquetInvalide("bloc fait sans slug")
+    while lignes and not lignes[0].strip():
+        lignes = lignes[1:]
+    if not lignes or not lignes[0].startswith("frontmatter:"):
+        raise PaquetInvalide(f"bloc fait {slug} : la première ligne doit être `frontmatter: {{json}}`")
+    try:
+        fm = json.loads(lignes[0][len("frontmatter:"):].strip())
+    except ValueError as e:
+        raise PaquetInvalide(f"bloc fait {slug} : frontmatter JSON invalide ({e})") from None
+    if not isinstance(fm, dict):
+        raise PaquetInvalide(f"bloc fait {slug} : le frontmatter doit être un objet JSON")
+    return {"slug": slug, "frontmatter": fm, "body": "\n".join(lignes[1:]).strip("\n")}
+
+
 def lire_paquet(texte):
     """Analyse le paquet et rend un dict ; lève PaquetInvalide au moindre défaut."""
-    p = {"discussions": [], "decisions": [], "sections": {}, "quick_lies": {}, "rapports": [],
+    p = {"discussions": [], "decisions": [], "sections": {}, "quick_lies": {}, "rapports": [], "faits": [],
          "frontmatter": None, "message": None}
     vus = set()
     for typ, arg, lignes in _blocs(texte):
@@ -86,6 +105,8 @@ def lire_paquet(texte):
             if not arg:
                 raise PaquetInvalide("bloc quick-lie sans chemin")
             p["quick_lies"][arg] = corps
+        elif typ == "fait":
+            p["faits"].append(_fait(arg, lignes))
         elif typ == "rapport":
             if not arg:
                 raise PaquetInvalide("bloc rapport sans slug")

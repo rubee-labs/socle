@@ -120,6 +120,12 @@ Aucun de ces skills n'a de déclencheur automatique — la décision reste humai
 
 Le scanner `forge scanner` (binaire `forge` du plugin SOCLE) peut tourner en hook SessionStart pour régénérer un index global des subjects (par exemple `SUBJECTS-INDEX.md` à la racine du repo). Configuration spécifique au projet — voir le hook intégrateur côté repo consommateur.
 
+### Faits remplacés et verrou de régénération (0.9.0)
+
+Un fait (`events/<slug>.md`, `type: fait`, avec `cle`, `valeur`, `source`) n'est jamais réécrit ni supprimé. Quand un fait nouveau de même `cle` arrive avec une autre valeur, `/documente` marque l'ancien `remplace_par` (le nouveau reçoit `remplace`) ; s'il est daté avant le fait en vigueur, rien n'est marqué et la contradiction va dans la trace de l'agent. `MEMORY.md` ne reprend que les faits en vigueur (`## Faits en vigueur`, écrite par `finalise` ; arrêt `fait_remplace_cite` si une section cite encore une valeur remplacée). Un passage lit un fait par `forge fait lire`, pas par `grep`. Le chien de garde du bureau compte les contradictions restées sans marque (`forge fait contradictions`).
+
+Un seul `/documente` à la fois régénère un MEMORY.md : verrou de la porte du bureau dans un passage de poste (`SOCLE_VERROU_MCP`), `flock` du clone ailleurs. Détail : README, « Faits et marque « remplacé par » ».
+
 ### Création et conversion via `/documente` (0.7.0)
 
 `/documente <path>` sans `MEMORY.md` le crée ; sur un `MEMORY.md` à l'ancien format (sans `forging_state`), il le convertit sur place dans le même commit (`forge documente convert`, rien n'est supprimé). Aucune question : nom = dossier, `name_pattern` du type ou choix de Claude ; type = en-tête, `type_by_path` ou choix de Claude. `forge migrate --dry-run` liste ce qui reste à convertir.
